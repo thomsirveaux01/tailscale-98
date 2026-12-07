@@ -182,7 +182,36 @@ func bindSocket4(c syscall.RawConn, ifidx uint32) error {
 	if err != nil {
 		return err
 	}
+	// go98-patch: IP_UNICAST_IF is an NT-family option -- MSDN's support
+	// table for IPPROTO_IP starts at Windows Vista and is blank for XP, and
+	// the option does not exist at all on Win9x. Win98's winsock answers
+	// with WSAENOPROTOOPT (#10042, "bad protocol option"), and because every
+	// outbound dial runs through setNamespaceControl, that one errno killed
+	// *all* IPv4 traffic. Measured on our Win98 SE guest 2026-12-06: every
+	// derp/bootstrapDNS attempt failed with "bindSocket4(0): winapi error
+	// #10042" and ts.Start() died at "magicsock: Rebind IPv4 failed:
+	// failed to bind any ports".
+	//
+	// Ignore that one errno and nothing else. Where the option is supported
+	// the call succeeds and behaviour is unchanged; where it is not, the
+	// socket keeps the OS-chosen source interface -- which is the only sane
+	// choice on a single-homed host, and is what ifidx==0 asks for anyway.
+	if wsaErrno(controlErr) == errWSAENOPROTOOPT {
+		return nil
+	}
 	return controlErr
+}
+
+// go98-patch: WSAENOPROTOOPT -- "An unknown, invalid or unsupported option
+// or level was specified in a getsockopt or setsockopt call."
+// https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2
+const errWSAENOPROTOOPT = syscall.Errno(10042)
+
+func wsaErrno(err error) syscall.Errno {
+	if e, ok := err.(syscall.Errno); ok {
+		return e
+	}
+	return 0
 }
 
 // bindSocket6 binds the given RawConn to the network interface with

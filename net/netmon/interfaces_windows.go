@@ -33,6 +33,9 @@ func init() {
 }
 
 func likelyHomeRouterIPWindows() (ret netip.Addr, _ netip.Addr, ok bool) {
+	if win9xNoNotifyAPIs() { // go98-patch: GetIPForwardTable2 panics on Win9x
+		return
+	}
 	rs, err := winipcfg.GetIPForwardTable2(windows.AF_INET)
 	if err != nil {
 		log.Printf("routerIP/GetIPForwardTable2 error: %v", err)
@@ -140,6 +143,13 @@ func NonTailscaleInterfaces() (map[winipcfg.LUID]*winipcfg.IPAdapterAddresses, e
 // The family (AF_UNSPEC, AF_INET, or AF_INET6) and flags are passed
 // to winipcfg.GetAdaptersAddresses.
 func getInterfaces(family winipcfg.AddressFamily, flags winipcfg.GAAFlags, match func(*winipcfg.IPAdapterAddresses) bool) (map[winipcfg.LUID]*winipcfg.IPAdapterAddresses, error) {
+	// go98-patch: GetAdaptersAddresses is XP+; on Win9x resolving it panics.
+	// Return an empty map rather than dying: callers treat "no adapters" as
+	// "nothing to filter", and the real interface list on 9x comes from
+	// net.Interfaces() (fork#25), not from here.
+	if win9xNoNotifyAPIs() {
+		return map[winipcfg.LUID]*winipcfg.IPAdapterAddresses{}, nil
+	}
 	ifs, err := winipcfg.GetAdaptersAddresses(family, flags)
 	if err != nil {
 		return nil, err
@@ -160,6 +170,16 @@ func getInterfaces(family winipcfg.AddressFamily, flags winipcfg.GAAFlags, match
 //
 // The family must be one of AF_INET or AF_INET6.
 func GetWindowsDefault(family winipcfg.AddressFamily) (*winipcfg.MibIfRow2, error) {
+	// go98-patch: guarded HERE rather than at each call site, because there are
+	// two of them (defaultRoute and Monitor.WindowsDefaultInterfaceIndex) and the
+	// second one is reached through a cached lookup that is easy to miss. On
+	// Win9x GetIPForwardTable2 does not exist and x/sys panics on the resolve;
+	// returning (nil, nil) is the documented "no default route found" result and
+	// every caller already handles it (observed in-guest 2026-12-06: panic
+	// winapi error #120 via WindowsDefaultInterfaceIndex).
+	if win9xNoNotifyAPIs() {
+		return nil, nil
+	}
 	var ipInterfaceCache map[winipcfg.LUID]*winipcfg.MibIPInterfaceRow
 	getIPInterface := func(luid winipcfg.LUID) (*winipcfg.MibIPInterfaceRow, error) {
 		if ipif, ok := ipInterfaceCache[luid]; ok {
@@ -221,6 +241,22 @@ func GetWindowsDefault(family winipcfg.AddressFamily) (*winipcfg.MibIfRow2, erro
 }
 
 func defaultRoute() (d DefaultRouteDetails, err error) {
+	// go98-patch: GetWindowsDefault -> winipcfg.GetIPForwardTable2 is NT-only
+	// and resolves through LazyProc.Addr(), which PANICS on Win9x (see
+	// netmon_win9x.go). Degrade to "no default route known" instead of dying:
+	// getState does `dr, _ := DefaultRoute()` and simply records an empty
+	// DefaultRouteInterface, and Interface.IsUp() on the zero value returns
+	// false without panicking -- so the monitor keeps working and only the
+	// gateway hint is missing.
+	//
+	// DELIBERATELY not reimplemented against GetIpForwardTable (the v1 API, which
+	// Win98 does export): MIB_IPFORWARDROW's real row layout on 98 is unverified,
+	// and GetIpAddrTable taught us that a plausible-looking mis-parse returns
+	// garbage rather than failing (docs/15 §3). If the default route turns out to
+	// be needed, land it behind a value-scan-verified probe instead of a guess.
+	if win9xNoNotifyAPIs() {
+		return d, nil
+	}
 	// We always return the IPv4 default route.
 	// TODO(bradfitz): adjust API if/when anything cares. They could in theory differ, though,
 	// in which case we might send traffic to the wrong interface.
@@ -251,6 +287,9 @@ const (
 
 func getPACWindows() string {
 	if !buildfeatures.HasUseProxy {
+		return ""
+	}
+	if win9xNoWinHTTP { // go98-patch: winhttp.dll absent on Win9x
 		return ""
 	}
 	var res *uint16

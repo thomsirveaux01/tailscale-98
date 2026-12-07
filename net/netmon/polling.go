@@ -1,7 +1,12 @@
 // Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
-//go:build !windows && !darwin
+//go:build !darwin
+// go98-patch: was `!windows && !darwin`. Windows needs this too: on Win9x the
+// NT change-notification APIs are absent (see netmon_win9x.go), so
+// netmon_windows.go falls back to newPollingMon. The only platform-specific
+// code in here is an os.ReadFile("/proc/version") in isCloudRun, which just
+// fails on Windows.
 
 package netmon
 
