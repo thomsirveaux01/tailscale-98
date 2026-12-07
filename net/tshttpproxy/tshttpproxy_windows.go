@@ -5,7 +5,6 @@ package tshttpproxy
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"log"
 	"net/http"
@@ -17,7 +16,13 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/alexbrainman/sspi/negotiate"
+	// go98-patch(1/3): dropped "github.com/alexbrainman/sspi/negotiate".
+	// Its package init() calls sspi.QueryPackageInfo, which resolves
+	// secur32!QuerySecurityPackageInfoW via x/sys/windows LazyProc.Addr(); that
+	// W export does not exist on Win9x, and Addr() panics instead of returning
+	// an error, so the panic fires during package init, before main().
+	// Negotiate proxy auth cannot work on Win9x regardless (secur32 W variants
+	// measured absent, docs/11 T26 matrix). Only this file imported it.
 	"github.com/dblohm7/wingoes"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -28,8 +33,24 @@ import (
 	"tailscale.com/util/cmpver"
 )
 
+// winhttpAvailable reports whether winhttp.dll can actually be used.
+//
+// go98-patch: winhttp.dll is entirely ABSENT on Windows 9x (measured NODLL in
+// the T26 matrix, docs/11). The WinHTTP proxy-autodetect path resolves its
+// procs through LazyProc.Addr(), which panics on a missing export, so wiring it
+// up in init() kills the process -- observed in-guest 2026-12-06 inside
+// tsnet.Start(): panic winapi error #120 via tshttpproxy.winHTTPOpen.
+// Find() is used rather than Addr() because Find() returns an error.
+var winhttpAvailable = windows.NewLazySystemDLL("winhttp.dll").
+	NewProc("WinHttpOpen").Find() == nil
+
 func init() {
-	sysProxyFromEnv = proxyFromWinHTTPOrCache
+	// Leaving sysProxyFromEnv nil is the supported "no platform proxy hook"
+	// state: tshttpproxy.go falls back to the plain HTTP(S)_proxy env vars, and
+	// there is no authenticating proxy on a Win9x box anyway.
+	if winhttpAvailable {
+		sysProxyFromEnv = proxyFromWinHTTPOrCache
+	}
 	sysAuthHeader = sysAuthHeaderWindows
 }
 
@@ -289,19 +310,10 @@ func (hi winHTTPInternet) GetProxyForURL(urlStr string) (string, error) {
 	return windows.UTF16PtrToString(out.Proxy), nil
 }
 
+// go98-patch(1/3): stubbed. Windows Integrated Authentication / Negotiate
+// proxy auth needs SSPI, whose W entry points are absent on Win9x. Callers
+// treat a returned error as "no auth header", which is the correct behaviour
+// for us: our egress path is SLiRP NAT with no authenticating proxy.
 func sysAuthHeaderWindows(u *url.URL) (string, error) {
-	spn := "HTTP/" + u.Hostname()
-	creds, err := negotiate.AcquireCurrentUserCredentials()
-	if err != nil {
-		return "", fmt.Errorf("negotiate.AcquireCurrentUserCredentials: %w", err)
-	}
-	defer creds.Release()
-
-	secCtx, token, err := negotiate.NewClientContext(creds, spn)
-	if err != nil {
-		return "", fmt.Errorf("negotiate.NewClientContext: %w", err)
-	}
-	defer secCtx.Release()
-
-	return "Negotiate " + base64.StdEncoding.EncodeToString(token), nil
+	return "", fmt.Errorf("go98: Negotiate/SSPI proxy auth is not available on Win9x")
 }

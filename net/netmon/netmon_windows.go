@@ -57,6 +57,13 @@ type winMon struct {
 }
 
 func newOSMon(_ *eventbus.Bus, logf logger.Logf, pm *Monitor) (osMon, error) {
+	// go98-patch: on Win9x the NT change-notification APIs are absent and
+	// resolving them panics, so use the polling monitor instead of registering
+	// callbacks. See netmon_win9x.go for the measurement behind this.
+	if win9xNoNotifyAPIs() {
+		logf("netmon: NT network-change notifications unavailable; polling every 10s instead")
+		return newPollingMon(logf, pm)
+	}
 	m := &winMon{
 		logf:             logf,
 		isActive:         pm.isActive,

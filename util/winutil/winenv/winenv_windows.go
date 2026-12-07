@@ -13,6 +13,22 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// IsWin9x reports whether we are running on Windows 95/98/ME.
+//
+// go98-patch: several code paths in this tree call NT-only APIs through
+// x/sys/windows' LazyProc, which PANICS on a missing export instead of
+// returning an error, so callers need to know to avoid them. A capability
+// probe is used rather than a version check, because 98 can report anything
+// under a compatibility shim.
+//
+// GetTickCount64 (kernel32) is the discriminator: it arrived in Vista and
+// measured MISS on our Win98 SE guest (T26 matrix, docs/11), and is present on
+// every NT we care about. Find() is used rather than Addr(), because Addr()
+// panics on a missing export.
+func IsWin9x() bool {
+	return modkernel32.NewProc("GetTickCount64").Find() != nil
+}
+
 // osVersionInfoEx contains operating system version information.
 // See [OSVERSIONINFOEXW] for details.
 //
