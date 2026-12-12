@@ -7,7 +7,15 @@
 | upstream | `https://github.com/tailscale/tailscale` |
 | pinned release | **v1.106.4** (tag commit `495fc46`) |
 | live branch | **`pin-v1.106.4`** |
-| delta from the tag | **2 commits, 9 files, +294 / −19** |
+| delta from the tag | **9 files, +294 / −19** of code, in 2 commits |
+
+Note: `git diff --stat v1.106.4..pin-v1.106.4` reports **11 files, +399**. That is
+the 9-file code layer above **plus these two documentation files** (105 lines).
+To see the code delta alone:
+
+```
+git diff --stat v1.106.4..pin-v1.106.4 -- . ':(exclude)README-98.md' ':(exclude)WIN9X.md'
+```
 
 This repository carries **Tailscale's full upstream history** (11,829 commits at
 the pin), so rebasing works offline and the delta stays auditable against the tag.
@@ -69,8 +77,8 @@ git fetch upstream --tags v1.108.0
 git rebase --onto v1.108.0 v1.106.4 pin-v1.106.4
 ```
 
-Resolve conflicts in the eight files above, then verify the delta is still 9 files
-with `git diff --stat v1.108.0..pin-v1.106.4`.
+Resolve conflicts in the eight files above, then verify the code delta is still
+9 files with the exclude form shown above.
 
 Do not merge upstream into this branch. Rebase only, so the delta stays two
 commits deep and reviewable.
