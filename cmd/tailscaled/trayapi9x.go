@@ -63,6 +63,11 @@ type trayPeer struct {
 	Online   bool     `json:"online"`
 	LastSeen string   `json:"lastSeen,omitempty"`
 	Tags     []string `json:"tags,omitempty"`
+	// go98 (g98#69): exit-node flags for the GUI's node list and the tray's
+	// exit-node flyout. omitempty keeps every ordinary peer's JSON byte-for-byte
+	// identical, so the tray's byte-window scanner is untouched.
+	ExitNode       bool `json:"exitNode,omitempty"`       // this peer IS the selected exit node
+	ExitNodeOption bool `json:"exitNodeOption,omitempty"` // this peer offers exit-node service
 }
 
 type trayStatus struct {
@@ -99,6 +104,8 @@ func trayPeerOf(p *ipnstate.PeerStatus) trayPeer {
 			out.Tags = append(out.Tags, t)
 		}
 	}
+	out.ExitNode = p.ExitNode
+	out.ExitNodeOption = p.ExitNodeOption
 	return out
 }
 
