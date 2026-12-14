@@ -130,7 +130,14 @@ func tstunNewWithWindowsRetries(logf logger.Logf, tunName string) (_ tun.Device,
 				tunName, wintunconst.Version, fullyQualifiedWintunPath(logf), wintunconst.URL, err)
 		}
 		logf("tstun.New(%q): %v", tunName, err)
-		if errors.Is(err, windows.ERROR_DEVICE_NOT_AVAILABLE) || windowsUptime() < 10*time.Minute {
+		// go98: the branch below is NT wintun-install debugging (a NetSetupSvc
+		// dump plus an uptime check), and windowsUptime calls GetTickCount64,
+		// which does not exist on 9x — so on 9x ANY transient tun error (a
+		// device still closing from the previous daemon, driver not ready yet)
+		// panicked the daemon here instead of reaching the retry below.
+		// Measured on ts98-dev 2026-12-14. Skip the branch entirely on 9x;
+		// the backoff loop is the right response either way.
+		if !winenv.IsWin9x() && (errors.Is(err, windows.ERROR_DEVICE_NOT_AVAILABLE) || windowsUptime() < 10*time.Minute) {
 			// Wintun is not installing correctly. Dump the state of NetSetupSvc
 			// (which is a user-mode service that must be active for network devices
 			// to install) and its dependencies to the log.
