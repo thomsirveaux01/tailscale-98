@@ -1,0 +1,90 @@
+// Copyright Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+//go:build windows
+
+package main
+
+// logfile9x.go — go98-patch: the daemon's log must not die with its console.
+//
+// WHY. The tray spawns the daemon with its console HIDDEN, so every log line —
+// including the Taildrop receive errors that are the only evidence of a failed
+// transfer — used to go to a window nobody can see. When a send failed in the
+// field there was nothing to read: the diagnosis had to be reconstructed from
+// the receive directory's breadcrumbs instead.
+//
+// The fix tees everything the standard log package emits into
+// C:\TS98\TS98D.LOG through uplog (the CLI's proven writer: open/seek/write/
+// close per line, CRLF, in-place size cap, host-readable at all times because
+// nobody holds the file). The console half is untouched, so a manual console
+// run still shows everything it always did.
+//
+// A file-side failure is NEVER silent: the first failure and every 100th after
+// go to the console AND to TS98DQUIT.LOG. The console half stops being
+// readable once the daemon ships console-less (GUI subsystem), so the quit log
+// is the failure sink that always exists. A swallowed append error once made
+// the file look "stuck at startup lines" while the daemon logged happily, and
+// nothing on either side said why.
+
+import (
+	"fmt"
+	"io"
+	"log"
+	"strings"
+	"sync/atomic"
+
+	"tailscale.com/internal/uplog"
+)
+
+// ts98LogFile is where the daemon's persistent log lives, next to the other
+// C:\TS98 diagnostics (TS98DQUIT.LOG, TS98TRAY.LOG).
+const ts98LogFile = `C:\TS98\TS98D.LOG`
+
+// teeWriter sends each log record to the original sink AND, minus its trailing
+// newline, to the file. The log package makes one Write call per record, so
+// one Write is one line.
+type teeWriter struct{ orig io.Writer }
+
+var logfileAppendFails atomic.Int64
+
+func (t teeWriter) Write(p []byte) (int, error) {
+	n, err := t.orig.Write(p)
+	if s := strings.TrimRight(string(p), "\r\n"); s != "" {
+		if aerr := uplog.Append(s); aerr != nil {
+			fails := logfileAppendFails.Add(1)
+			if fails == 1 || fails%100 == 0 {
+				msg := fmt.Sprintf("ts98d: LOGFILE APPEND FAILED (#%d): %v", fails, aerr)
+				fmt.Fprintln(t.orig, msg)
+				// second sink: the quit log is always readable, even with no console
+				ts98QuitNote(func(string, ...any) {}, msg)
+			}
+		}
+	}
+	return n, err
+}
+
+// ts98LogFileTee turns on the file side. Called once, early, from main, so
+// even flag-parsing complaints land in the file.
+//
+// It is also called AGAIN after logpolicy setup: logpolicy.New() replaces the
+// process log output with logtail's logger (logpolicy.go, log.SetOutput),
+// which would silently discard this tee — that is exactly why runtime lines
+// used to vanish from TS98D.LOG while startup lines landed. The second call
+// wraps whatever output is current then (logtail's), keeping logtail's own
+// sink intact and adding the file back. Idempotent: a no-op when the current
+// output is already our tee.
+func ts98LogFileTee() {
+	if w := log.Writer(); w != nil {
+		if _, ok := w.(teeWriter); ok {
+			return
+		}
+	}
+	if uplog.Dest() == "" {
+		if err := uplog.SetDest(ts98LogFile); err != nil {
+			log.Printf("ts98d: logfile disabled (%v)", err)
+			return
+		}
+	}
+	log.SetOutput(teeWriter{orig: log.Writer()})
+	log.Printf("ts98d: logfile %s open", ts98LogFile)
+}

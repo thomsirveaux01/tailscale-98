@@ -205,6 +205,7 @@ func main() {
 	}
 	envknob.ApplyDiskConfig()
 	applyIntegrationTestEnvKnob()
+	ts98LogFileTee()
 
 	defaultVerbosity := envknob.RegisterInt("TS_LOG_VERBOSITY")
 	printVersion := false
@@ -531,6 +532,11 @@ func run() (err error) {
 		pol.SetVerbosityLevel(args.verbose)
 		publicLogID = pol.PublicID
 		logPol = pol
+		// go98-patch: logpolicy.New() just replaced the process log output
+		// with logtail's logger, discarding the TS98D.LOG tee installed in
+		// main. Reinstall it around the current output so runtime lines keep
+		// landing in the file (logfile9x.go).
+		ts98LogFileTee()
 		defer func() {
 			// Finish uploading logs after closing everything else.
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)

@@ -30,10 +30,12 @@ package main
 // rules.md §10), single writer, append-by-seek.
 
 import (
+	"fmt"
 	"os"
 	"time"
 
 	"tailscale.com/internal/quit98"
+	"tailscale.com/internal/win32"
 	"tailscale.com/ipn/ipnlocal"
 	"tailscale.com/types/logger"
 )
@@ -53,9 +55,16 @@ func ts98QuitNote(logf logger.Logf, line string) {
 
 // ts98QuitListen starts the end-session listener for the life of the process.
 func ts98QuitListen(logf logger.Logf, lb *ipnlocal.LocalBackend) {
+	// Trace answers the one question the field logs cannot: when a reboot hangs,
+	// did USER deliver the end-session query to this window at all, or did it
+	// arrive and go unanswered? The hidden window is otherwise idle, so the
+	// per-message lines are near-zero noise.
 	a := quit98.Start(quit98.Options{
 		Name:  "ts98d",
 		Note:  func(s string) { ts98QuitNote(logf, s) },
+		Trace: func(m win32.MSG) {
+			ts98QuitNote(logf, fmt.Sprintf("quit98: msg=0x%x hwnd=%#x wp=%#x", m.Message, uint(m.HWND), uint(m.WParam)))
+		},
 		Grace: 3 * time.Second,
 	})
 	ts98QuitNote(logf, a.Status())
