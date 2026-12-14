@@ -13,9 +13,7 @@ updates:
   #   commit-message:
   #     prefix: "go.mod:"
   #   open-pull-requests-limit: 100
-  - package-ecosystem: "github-actions"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-    commit-message:
-      prefix: ".github:"
+
+  # github-actions ecosystem removed 2026-12-13 (g98#44): there are no
+  # workflows left to update, and its machinery spawned billable "dynamic"
+  # Actions runs on every push. Do not re-enable.
