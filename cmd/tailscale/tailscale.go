@@ -15,6 +15,9 @@ import (
 )
 
 func main() {
+	// go98-patch: answer the session-end query so a reboot never hangs on a
+	// CLI left waiting (quit9x.go). Returns immediately.
+	ts98QuitListen()
 	args := os.Args[1:]
 	if name, _ := os.Executable(); strings.HasSuffix(filepath.Base(name), ".cgi") {
 		args = []string{"web", "-cgi"}
