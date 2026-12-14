@@ -7,7 +7,7 @@
 | upstream | `https://github.com/tailscale/tailscale` |
 | pinned release | **v1.106.4** (tag commit `495fc46`) |
 | live branch | **`pin-v1.106.4`** |
-| delta from the tag | **19 files, +474 / −25** of code, in 6 commits |
+| delta from the tag | **25 files, +700 / −27** of code, in 7 commits |
 
 Note: raw `git diff --stat v1.106.4..pin-v1.106.4` also counts the deliberate
 `.github/` deletion (see below) and these two documentation files.
@@ -39,9 +39,14 @@ made it unpushable and made rebasing impossible. This repository was rebuilt fro
 a full clone and the layer re-applied as a patch; the delta is byte-identical
 (9 files, +294/−19, verified against the tag).
 
-## The delta — 19 files
+## The delta — 25 files
 
-Fourteen are **modifications to upstream files**; five are new. Every modification is a
+Fifteen are **modifications to upstream files**; ten are new.
+
+**Licence note:** `net/ts98tun/` (three files) is our own MIT-licensed code that
+moved here from the `ts98` repo so `cmd/tailscaled` can consume it behind
+`--tun=ts98`. The files carry their MIT headers; the fork's BSD-3 licence is
+unchanged. New directory = no rebase-conflict surface. Every modification is a
 future rebase conflict point, so this list is the thing to keep small.
 
 | file | kind |
@@ -58,6 +63,12 @@ future rebase conflict point, so this list is the thing to keep small.
 | `ipn/ipnlocal/profiles_startkey_other.go` | **A — new** |
 | `clientupdate/canupdate9x_windows.go` | **A — new** |
 | `clientupdate/canupdate9x_other.go` | **A — new** |
+| `cmd/tailscaled/tailscaled.go` | M |
+| `cmd/tailscaled/tun9x.go` | **A — new** |
+| `cmd/tailscaled/tun9x_other.go` | **A — new** |
+| `net/ts98tun/frame.go` | **A — new (MIT)** |
+| `net/ts98tun/dev_windows.go` | **A — new (MIT)** |
+| `net/ts98tun/frame_test.go` | **A — new (MIT)** |
 | `net/netmon/netmon_windows.go` | M |
 | `net/netmon/polling.go` | M |
 | `net/netns/netns_windows.go` | M |

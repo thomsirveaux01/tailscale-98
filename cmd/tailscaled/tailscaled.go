@@ -768,6 +768,11 @@ func getLocalBackend(ctx context.Context, logf logger.Logf, logID logid.PublicID
 	if err != nil {
 		return nil, fmt.Errorf("ipnlocal.NewLocalBackend: %w", err)
 	}
+	// go98-patch: the driver-backed node needs the ARP-sync pump for its
+	// lifetime (tun9x.go); it is a no-op unless --tun=ts98 opened a device.
+	if args.tunname == "ts98" {
+		go ts98Pump(logf, lb)
+	}
 	if onlyNetstack {
 		dialer.UseNetstackForIP = func(ip netip.Addr) bool {
 			_, ok := lb.PeerForIP(ip)
@@ -876,6 +881,12 @@ func tryEngine(logf logger.Logf, sys *tsd.System, name string) (onlyNetstack boo
 	}
 
 	sys.HealthTracker.Get().SetMetricsRegistry(sys.UserMetricsRegistry())
+
+	// go98-patch: --tun=ts98 routes the engine through our NDIS miniport
+	// instead of an OS tunnel adapter (tun9x.go).
+	if name == "ts98" {
+		return ts98TunEngine(logf, sys, &conf)
+	}
 
 	onlyNetstack = name == "userspace-networking"
 	netstackSubnetRouter := onlyNetstack // but mutated later on some platforms
