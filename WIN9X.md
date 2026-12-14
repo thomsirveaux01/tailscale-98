@@ -7,7 +7,7 @@
 | upstream | `https://github.com/tailscale/tailscale` |
 | pinned release | **v1.106.4** (tag commit `495fc46`) |
 | live branch | **`pin-v1.106.4`** |
-| delta from the tag | **16 files, +427 / −25** of code, in 5 commits |
+| delta from the tag | **19 files, +474 / −25** of code, in 6 commits |
 
 Note: raw `git diff --stat v1.106.4..pin-v1.106.4` also counts the deliberate
 `.github/` deletion (see below) and these two documentation files.
@@ -39,9 +39,9 @@ made it unpushable and made rebasing impossible. This repository was rebuilt fro
 a full clone and the layer re-applied as a patch; the delta is byte-identical
 (9 files, +294/−19, verified against the tag).
 
-## The delta — 16 files
+## The delta — 19 files
 
-Thirteen are **modifications to upstream files**; three are new. Every modification is a
+Fourteen are **modifications to upstream files**; five are new. Every modification is a
 future rebase conflict point, so this list is the thing to keep small.
 
 | file | kind |
@@ -53,8 +53,11 @@ future rebase conflict point, so this list is the thing to keep small.
 | `ipn/ipnauth/ipnauth_windows.go` | M |
 | `net/netmon/interfaces_windows.go` | M |
 | `net/netmon/netmon_win9x.go` | **A — new** |
+| `clientupdate/clientupdate.go` | M |
 | `ipn/ipnlocal/profiles_startkey_windows.go` | **A — new** |
 | `ipn/ipnlocal/profiles_startkey_other.go` | **A — new** |
+| `clientupdate/canupdate9x_windows.go` | **A — new** |
+| `clientupdate/canupdate9x_other.go` | **A — new** |
 | `net/netmon/netmon_windows.go` | M |
 | `net/netmon/polling.go` | M |
 | `net/netns/netns_windows.go` | M |
@@ -77,6 +80,8 @@ identity degrades to "one anonymous local user" — exactly the isolation 9x
 offers. **Security note, deliberate:** against NT this drops defense-in-depth
 against other LOCAL processes (on 9x none exists to enforce). Revisit under any
 Win9x-specific security hardening — tracked in the workspace rules to-do.
+
+**The self-update guard** (`clientupdate/clientupdate.go` one call + two new build-tagged files, g98#48): clientupdate is linked into `cmd/tailscaled` and its `CanAutoUpdate` hook reported true on 9x, so persisted prefs carried `AutoUpdate.Apply=true` and the node surfaced upstream update prompts it must never act on (the pin is standing: v1.106.4, no nightlies). `selfUpdateSupportedOnOS` makes the windows update function unavailable on 9x, switching off tailnet-default adoption, pref validation, and the update attempt at their single gate. NT unchanged.
 
 **The profile-startup-key guard** (`ipn/ipnlocal/profiles.go` one call + two new
 build-tagged files, g98#47): `readAutoStartKey` read `ServerModeStartKey` on every
