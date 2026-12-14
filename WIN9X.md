@@ -7,7 +7,7 @@
 | upstream | `https://github.com/tailscale/tailscale` |
 | pinned release | **v1.106.4** (tag commit `495fc46`) |
 | live branch | **`pin-v1.106.4`** |
-| delta from the tag | **14 files, +376 / −19** of code, in 4 commits |
+| delta from the tag | **16 files, +427 / −25** of code, in 5 commits |
 
 Note: raw `git diff --stat v1.106.4..pin-v1.106.4` also counts the deliberate
 `.github/` deletion (see below) and these two documentation files.
@@ -39,9 +39,9 @@ made it unpushable and made rebasing impossible. This repository was rebuilt fro
 a full clone and the layer re-applied as a patch; the delta is byte-identical
 (9 files, +294/−19, verified against the tag).
 
-## The delta — 14 files
+## The delta — 16 files
 
-Thirteen are **modifications to upstream files**; one is new. Every modification is a
+Thirteen are **modifications to upstream files**; three are new. Every modification is a
 future rebase conflict point, so this list is the thing to keep small.
 
 | file | kind |
@@ -53,6 +53,8 @@ future rebase conflict point, so this list is the thing to keep small.
 | `ipn/ipnauth/ipnauth_windows.go` | M |
 | `net/netmon/interfaces_windows.go` | M |
 | `net/netmon/netmon_win9x.go` | **A — new** |
+| `ipn/ipnlocal/profiles_startkey_windows.go` | **A — new** |
+| `ipn/ipnlocal/profiles_startkey_other.go` | **A — new** |
 | `net/netmon/netmon_windows.go` | M |
 | `net/netmon/polling.go` | M |
 | `net/netns/netns_windows.go` | M |
@@ -75,6 +77,16 @@ identity degrades to "one anonymous local user" — exactly the isolation 9x
 offers. **Security note, deliberate:** against NT this drops defense-in-depth
 against other LOCAL processes (on 9x none exists to enforce). Revisit under any
 Win9x-specific security hardening — tracked in the workspace rules to-do.
+
+**The profile-startup-key guard** (`ipn/ipnlocal/profiles.go` one call + two new
+build-tagged files, g98#47): `readAutoStartKey` read `ServerModeStartKey` on every
+Windows build, but that key is only written while `ForceDaemon` (unattended mode) is
+set — which our CLI never sets. After the first auth, every restart found no start
+key, orphaned the healthy saved profile (the state file demonstrably held a complete
+`WantRunning` profile), and minted a fresh empty one: `NeedsLogin`, and each `up`
+created a new node. On 9x the startup key is now `CurrentProfileStateKey`
+(`_current-profile`), which the code already maintains via
+`setProfileAsUserDefault`; NT keeps upstream behavior.
 
 The **syspolicy guard** (`util/syspolicy/syspolicy_windows.go`, g98#46) is part of
 the same effort: the store registration starts with `user.Current()`, and 9x's
