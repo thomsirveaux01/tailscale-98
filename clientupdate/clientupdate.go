@@ -204,6 +204,11 @@ func (up *Updater) getUpdateFunction() (fn updateFunction, canAutoUpdate bool) {
 
 	switch runtime.GOOS {
 	case "windows":
+		// go98-patch: Win9x cannot run the self-update flow; see
+		// canupdate9x_windows.go.
+		if !selfUpdateSupportedOnOS() {
+			return nil, false
+		}
 		return up.updateWindows, true
 	case "linux":
 		switch distro.Get() {
