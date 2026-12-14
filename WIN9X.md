@@ -78,6 +78,9 @@ future rebase conflict point, so this list is the thing to keep small.
 | `net/ts98tun/frame.go` | **A — new (MIT)** |
 | `net/ts98tun/dev_windows.go` | **A — new (MIT)** |
 | `net/ts98tun/frame_test.go` | **A — new (MIT)** |
+| `feature/taildrop/fileops_fs.go` | M (g98#59: os.Root layer removed for 9x) |
+| `feature/taildrop/fileops_fs_windows.go` | **A — new (g98#59)** |
+| `feature/taildrop/fileops_fs_other.go` | **A — new (g98#59)** |
 | `net/netmon/netmon_windows.go` | M |
 | `net/netmon/polling.go` | M |
 | `net/netns/netns_windows.go` | M |

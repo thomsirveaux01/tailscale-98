@@ -23,6 +23,17 @@ var renameMu sync.Mutex
 
 // fsFileOps implements FileOps using the local filesystem rooted at a directory.
 // It is used on non-Android platforms.
+//
+// Win9x fork (g98#59): upstream roots every operation in an [os.Root]
+// (os.OpenRoot), which on Windows opens the root directory with
+// FILE_FLAG_BACKUP_SEMANTICS — a flag 9x rejects — and whose directory
+// listing depends on Vista-only GetFileInformationByHandleEx. This layer is
+// therefore dropped entirely: FAT carries no symlinks for it to confine, and
+// every method already validates the base name through joinDir before an
+// absolute path is built. Directory enumeration and rename live in
+// fileops_fs_windows.go (ANSI kernel32, because the W forms are #120 stubs on
+// 9x) and fileops_fs_other.go. Name validation, the resume-offset dance and
+// the dedup-on-rename retry are unchanged from upstream.
 type fsFileOps struct {
 	rootDir string
 }
@@ -39,35 +50,17 @@ func init() {
 	}
 }
 
-// root opens rootDir, creating it if needed. rootDir itself may be a symlink,
-// which is how some NAS platforms expose the shared folder, but its target must
-// already exist and is never created. A fresh root is opened per operation so
-// that deletion, replacement or repointing of rootDir is handled.
-func (f *fsFileOps) root() (*os.Root, error) {
-	if _, err := os.Lstat(f.rootDir); err != nil {
-		// MkdirAll fails on a dangling symlink without creating its target
-		if err := os.MkdirAll(f.rootDir, 0o700); err != nil {
-			return nil, fmt.Errorf("mkdir %q: %w", f.rootDir, err)
-		}
-	}
-	root, err := os.OpenRoot(f.rootDir)
-	if err != nil {
-		return nil, fmt.Errorf("open root %q: %w", f.rootDir, err)
-	}
-	return root, nil
+// full validates name as a base name and joins it onto the root directory.
+func (f *fsFileOps) full(name string) (string, error) {
+	return joinDir(f.rootDir, name)
 }
 
 func (f *fsFileOps) OpenWriter(name string, offset int64, perm os.FileMode) (io.WriteCloser, string, error) {
-	path, err := joinDir(f.rootDir, name)
+	path, err := f.full(name)
 	if err != nil {
 		return nil, "", err
 	}
-	root, err := f.root()
-	if err != nil {
-		return nil, "", err
-	}
-	defer root.Close()
-	fi, err := root.OpenFile(filepath.Base(path), os.O_CREATE|os.O_RDWR, perm)
+	fi, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, perm)
 	if err != nil {
 		return nil, "", err
 	}
@@ -94,16 +87,11 @@ func (f *fsFileOps) OpenWriter(name string, offset int64, perm os.FileMode) (io.
 }
 
 func (f *fsFileOps) Remove(name string) error {
-	path, err := joinDir(f.rootDir, name)
+	path, err := f.full(name)
 	if err != nil {
 		return err
 	}
-	root, err := f.root()
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	return root.Remove(filepath.Base(path))
+	return os.Remove(path)
 }
 
 // Rename moves the partial file into its final name.
@@ -117,17 +105,17 @@ func (f *fsFileOps) Rename(oldPath, newName string) (newPath string, err error) 
 	if err != nil {
 		return "", fmt.Errorf("invalid oldPath %q: %w", oldPath, err)
 	}
-	if _, err := joinDir(f.rootDir, newName); err != nil {
-		return "", err
-	}
-	dstName := newName
-
-	root, err := f.root()
+	oldFull, err := f.full(oldName)
 	if err != nil {
 		return "", err
 	}
-	defer root.Close()
-	st, err := root.Stat(oldName)
+	dstName := newName
+	dstFull, err := f.full(dstName)
+	if err != nil {
+		return "", err
+	}
+
+	st, err := os.Stat(oldFull)
 	if err != nil {
 		return "", err
 	}
@@ -136,17 +124,16 @@ func (f *fsFileOps) Rename(oldPath, newName string) (newPath string, err error) 
 	const maxRetries = 10
 	for range maxRetries {
 		renameMu.Lock()
-		fi, statErr := root.Stat(dstName)
-		// Atomically rename the partial file as the destination file if it doesn't exist.
+		fi, statErr := os.Stat(dstFull)
+		// Rename the partial file as the destination file if it doesn't exist.
 		// Otherwise, it returns the length of the current destination file.
-		// The operation is atomic.
 		if os.IsNotExist(statErr) {
-			err = root.Rename(oldName, dstName)
+			err = renameFile(oldFull, dstFull)
 			renameMu.Unlock()
 			if err != nil {
 				return "", err
 			}
-			return filepath.Join(f.rootDir, dstName), nil
+			return dstFull, nil
 		}
 		if statErr != nil {
 			renameMu.Unlock()
@@ -170,15 +157,19 @@ func (f *fsFileOps) Rename(oldPath, newName string) (newPath string, err error) 
 				return "", err
 			}
 			if bytes.Equal(sumP[:], sumD[:]) {
-				if err := root.Remove(oldName); err != nil {
+				if err := f.Remove(oldName); err != nil {
 					return "", err
 				}
-				return filepath.Join(f.rootDir, dstName), nil
+				return dstFull, nil
 			}
 		}
 
 		// Choose a new destination filename and try again.
 		dstName = nextFilename(dstName)
+		dstFull, err = f.full(dstName)
+		if err != nil {
+			return "", err
+		}
 	}
 
 	return "", fmt.Errorf("too many retries trying to rename %q to %q", oldPath, newName)
@@ -186,12 +177,11 @@ func (f *fsFileOps) Rename(oldPath, newName string) (newPath string, err error) 
 
 // sha256File computes the SHA‑256 of a file.
 func (f *fsFileOps) sha256File(name string) (sum [sha256.Size]byte, _ error) {
-	root, err := f.root()
+	p, err := f.full(name)
 	if err != nil {
 		return sum, err
 	}
-	defer root.Close()
-	file, err := root.Open(name)
+	file, err := os.Open(p)
 	if err != nil {
 		return sum, err
 	}
@@ -205,53 +195,28 @@ func (f *fsFileOps) sha256File(name string) (sum [sha256.Size]byte, _ error) {
 }
 
 func (f *fsFileOps) ListFiles() ([]string, error) {
-	root, err := f.root()
-	if err != nil {
+	// Recreate the root if it vanished, mirroring upstream's per-operation
+	// root() behaviour.
+	if err := os.MkdirAll(f.rootDir, 0o700); err != nil {
 		return nil, err
 	}
-	defer root.Close()
-	dir, err := root.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
-	entries, err := dir.ReadDir(-1)
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	for _, e := range entries {
-		if e.Type().IsRegular() {
-			names = append(names, e.Name())
-		}
-	}
-	return names, nil
+	return listRegularFiles(f.rootDir)
 }
 
 func (f *fsFileOps) Stat(name string) (fs.FileInfo, error) {
-	path, err := joinDir(f.rootDir, name)
+	path, err := f.full(name)
 	if err != nil {
 		return nil, err
 	}
-	root, err := f.root()
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	return root.Stat(filepath.Base(path))
+	return os.Stat(path)
 }
 
 func (f *fsFileOps) OpenReader(name string) (io.ReadCloser, error) {
-	path, err := joinDir(f.rootDir, name)
+	path, err := f.full(name)
 	if err != nil {
 		return nil, err
 	}
-	root, err := f.root()
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	return root.Open(filepath.Base(path))
+	return os.Open(path)
 }
 
 // joinDir is like [filepath.Join] but returns an error if baseName is too long,
