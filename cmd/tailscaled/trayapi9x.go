@@ -1,0 +1,185 @@
+// Copyright Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+//go:build windows
+
+package main
+
+// trayapi9x.go — go98-patch: the status/lifecycle endpoint for the ts98 tray.
+//
+// WHY THIS EXISTS. The tsnet-era client served a small JSON status API on
+// 127.0.0.1:41112 (ts98/internal/tsapi) and the tray agent reads exactly that
+// schema. The daemon's real LocalAPI lives elsewhere (loopback TCP 41200 on
+// 9x) and speaks the ipn/gRPC surface, which a C tray cannot consume. Rather
+// than add a bridge process, the daemon serves the SAME schema itself here,
+// built from the same *ipnstate.Status the pump already reads, in the same
+// field order and JSON shape the tsnet-era producer used (the tray's parser is
+// a byte-window scanner — the shape is load-bearing, not incidental).
+//
+// The wire format is reproduced field-for-field from ts98/internal/tsapi:
+//
+//	GET  /status    -> the status JSON (self/peers/ips/backendState/...)
+//	POST /up        -> WantRunning=true   (tray "Connect", daemon already up)
+//	POST /down      -> WantRunning=false  (tray "Disconnect"; the daemon
+//	                    KEEPS RUNNING — human ruling: Disconnect is the node
+//	                    going offline, Exit is the process going away)
+//	POST /shutdown  -> answer, then exit the process 0.5 s later (tray Exit;
+//	                    same grace as the tsnet-era handler, so a console
+//	                    window the tray spawned disappears on its own)
+//
+// It binds only when the node is driver-backed (--tun=ts98), the configuration
+// the tray exists for, and a bind failure is logged, never fatal: the node
+// must not die because a status port is taken.
+
+import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnlocal"
+	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/types/logger"
+)
+
+// trayAPIAddr is the tsnet-era address, kept so the tray needed no change to
+// its endpoint. 9x's real LocalAPI is on 41200, so nothing collides.
+const trayAPIAddr = "127.0.0.1:41112"
+
+// trayPeer and trayStatus mirror ts98/internal/tsapi exactly — field names,
+// field ORDER, and which fields omit when empty. The tray scans for "self",
+// then "online":true within 300 bytes, then "ips":[" and "dnsName":" after
+// that, and treats a document without "peers" as incomplete. Do not "tidy"
+// this struct without re-reading the tray's poll_status.
+type trayPeer struct {
+	HostName string   `json:"hostName"`
+	DNSName  string   `json:"dnsName"`
+	OS       string   `json:"os"`
+	IPs      []string `json:"ips"`
+	Online   bool     `json:"online"`
+	LastSeen string   `json:"lastSeen,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+}
+
+type trayStatus struct {
+	Version   string     `json:"version"`
+	State     string     `json:"backendState"`
+	HostName  string     `json:"hostName"`
+	IPs       []string   `json:"ips"`
+	UptimeSec int64      `json:"uptimeSec"`
+	AuthURL   string     `json:"authUrl,omitempty"`
+	Self      trayPeer   `json:"self"`
+	Peers     []trayPeer `json:"peers"`
+}
+
+// trayPeerOf is cmd/ts98's peerOf: TailscaleIPs, NOT Addrs (Addrs are
+// endpoint AddrPorts — reading them as IPs produced a wrong answer once,
+// docs/17 §8).
+func trayPeerOf(p *ipnstate.PeerStatus) trayPeer {
+	out := trayPeer{}
+	if p == nil {
+		return out
+	}
+	out.HostName = p.HostName
+	out.DNSName = p.DNSName
+	out.OS = p.OS
+	out.Online = p.Online
+	for _, a := range p.TailscaleIPs {
+		out.IPs = append(out.IPs, a.String())
+	}
+	if !p.LastSeen.IsZero() {
+		out.LastSeen = p.LastSeen.Format(time.RFC3339)
+	}
+	if p.Tags != nil {
+		for _, t := range p.Tags.All() {
+			out.Tags = append(out.Tags, t)
+		}
+	}
+	return out
+}
+
+func trayStatusOf(lb *ipnlocal.LocalBackend, started time.Time) trayStatus {
+	s := trayStatus{State: "Starting", UptimeSec: int64(time.Since(started).Seconds())}
+	st := lb.Status()
+	if st == nil {
+		return s
+	}
+	s.Version = st.Version
+	s.State = st.BackendState
+	s.AuthURL = st.AuthURL
+	for _, a := range st.TailscaleIPs {
+		s.IPs = append(s.IPs, a.String())
+	}
+	if st.Self != nil {
+		s.Self = trayPeerOf(st.Self)
+		s.HostName = s.Self.HostName
+	}
+	for _, p := range st.Peer {
+		s.Peers = append(s.Peers, trayPeerOf(p))
+	}
+	sort.Slice(s.Peers, func(i, j int) bool {
+		return strings.ToLower(s.Peers[i].HostName) < strings.ToLower(s.Peers[j].HostName)
+	})
+	return s
+}
+
+// ts98TrayWant sets WantRunning, the daemon-side equivalent of
+// `tailscale up`/`tailscale down` (both of which go through EditPrefs).
+func ts98TrayWant(lb *ipnlocal.LocalBackend, on bool) error {
+	_, err := lb.EditPrefs(&ipn.MaskedPrefs{
+		Prefs:          ipn.Prefs{WantRunning: on},
+		WantRunningSet: true,
+	})
+	return err
+}
+
+// ts98TrayAPI serves the tray endpoint forever. Called as a goroutine from
+// the --tun=ts98 path; a listen failure is logged and returned, not fatal.
+func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
+	started := time.Now()
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(trayStatusOf(lb, started))
+	})
+	mux.HandleFunc("/up", func(w http.ResponseWriter, r *http.Request) {
+		if err := ts98TrayWant(lb, true); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Write([]byte("up"))
+	})
+	mux.HandleFunc("/down", func(w http.ResponseWriter, r *http.Request) {
+		if err := ts98TrayWant(lb, false); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Write([]byte("down"))
+	})
+	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("shutting down"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		// Same 500 ms grace as the tsnet-era handler: let the response reach
+		// the tray before the process goes away.
+		go func() {
+			time.Sleep(500 * time.Millisecond)
+			os.Exit(0)
+		}()
+	})
+
+	ln, err := net.Listen("tcp", trayAPIAddr)
+	if err != nil {
+		logf("ts98 tray API: listen %s: %v — the tray will see the node as not running", trayAPIAddr, err)
+		return
+	}
+	logf("ts98 tray API listening on %s", trayAPIAddr)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	srv.Serve(ln)
+}

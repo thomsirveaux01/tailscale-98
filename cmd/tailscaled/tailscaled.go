@@ -772,6 +772,13 @@ func getLocalBackend(ctx context.Context, logf logger.Logf, logID logid.PublicID
 	// lifetime (tun9x.go); it is a no-op unless --tun=ts98 opened a device.
 	if args.tunname == "ts98" {
 		go ts98Pump(logf, lb)
+		// go98-patch: the ts98 tray's status/lifecycle endpoint (trayapi9x.go);
+		// it serves the tsnet-era tsapi JSON schema on 127.0.0.1:41112.
+		go ts98TrayAPI(logf, lb)
+		// go98-patch: answer WM_QUERYENDSESSION so a restart never hangs on
+		// this process (quit9x.go). Not a goroutine — Start's window loop pins
+		// its own thread; this call returns immediately.
+		ts98QuitListen(logf, lb)
 	}
 	if onlyNetstack {
 		dialer.UseNetstackForIP = func(ip netip.Addr) bool {

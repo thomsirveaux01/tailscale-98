@@ -7,7 +7,7 @@
 | upstream | `https://github.com/tailscale/tailscale` |
 | pinned release | **v1.106.4** (tag commit `495fc46`) |
 | live branch | **`pin-v1.106.4`** |
-| delta from the tag | **25 files, +700 / −27** of code, in 7 commits |
+| delta from the tag | **31 files, +700 / −27 plus the g98#51 files below, in 8 commits** |
 
 Note: raw `git diff --stat v1.106.4..pin-v1.106.4` also counts the deliberate
 `.github/` deletion (see below) and these two documentation files.
@@ -39,9 +39,9 @@ made it unpushable and made rebasing impossible. This repository was rebuilt fro
 a full clone and the layer re-applied as a patch; the delta is byte-identical
 (9 files, +294/−19, verified against the tag).
 
-## The delta — 25 files
+## The delta — 31 files
 
-Fifteen are **modifications to upstream files**; ten are new.
+Sixteen are **modifications to upstream files**; fifteen are new.
 
 **Licence note:** `net/ts98tun/` (three files) is our own MIT-licensed code that
 moved here from the `ts98` repo so `cmd/tailscaled` can consume it behind
@@ -66,6 +66,12 @@ future rebase conflict point, so this list is the thing to keep small.
 | `cmd/tailscaled/tailscaled.go` | M |
 | `cmd/tailscaled/tun9x.go` | **A — new** |
 | `cmd/tailscaled/tun9x_other.go` | **A — new** |
+| `cmd/tailscaled/trayapi9x.go` | **A — new** |
+| `cmd/tailscaled/trayapi9x_other.go` | **A — new** |
+| `cmd/tailscaled/quit9x.go` | **A — new** |
+| `cmd/tailscaled/quit9x_other.go` | **A — new** |
+| `internal/quit98/quit98.go` | **A — new (MIT)** |
+| `internal/win32/win32.go` | **A — new (MIT)** |
 | `net/ts98tun/frame.go` | **A — new (MIT)** |
 | `net/ts98tun/dev_windows.go` | **A — new (MIT)** |
 | `net/ts98tun/frame_test.go` | **A — new (MIT)** |
@@ -91,6 +97,8 @@ identity degrades to "one anonymous local user" — exactly the isolation 9x
 offers. **Security note, deliberate:** against NT this drops defense-in-depth
 against other LOCAL processes (on 9x none exists to enforce). Revisit under any
 Win9x-specific security hardening — tracked in the workspace rules to-do.
+
+**The tray endpoint and the session-end listener** (g98#51): `trayapi9x.go` serves the tsnet-era tsapi JSON schema on `127.0.0.1:41112` — `GET /status` plus `POST /up` / `/down` / `/shutdown` — so the C tray agent (`ts98` repo, `tray/ts98tray.c`) reads the live daemon without speaking the ipn/gRPC LocalAPI on 41200. `/down` and `/up` are `EditPrefs` WantRunning flips (the daemon stays up; human ruling: Disconnect is the node going offline, Exit is the process going away); `/shutdown` answers then exits after a 500 ms grace. `quit9x.go` starts `internal/quit98` (moved here from the `ts98` repo, MIT, same pattern as `net/ts98tun`) so the daemon answers `WM_QUERYENDSESSION` — before it, every restart of a running daemon produced the "not responding / you must quit" dialog chain (KB 130717: 9x console apps get no CTRL_SHUTDOWN_EVENT). Verified on `ts98-dev` 2026-12-14: tray spawns the daemon hidden, icon flips live, `/down`→offline→`/up`→online with the daemon alive throughout, and a restart with the daemon running completes with no dialogs.
 
 **The self-update guard** (`clientupdate/clientupdate.go` one call + two new build-tagged files, g98#48): clientupdate is linked into `cmd/tailscaled` and its `CanAutoUpdate` hook reported true on 9x, so persisted prefs carried `AutoUpdate.Apply=true` and the node surfaced upstream update prompts it must never act on (the pin is standing: v1.106.4, no nightlies). `selfUpdateSupportedOnOS` makes the windows update function unavailable on 9x, switching off tailnet-default adoption, pref validation, and the update attempt at their single gate. NT unchanged.
 

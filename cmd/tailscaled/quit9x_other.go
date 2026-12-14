@@ -1,0 +1,16 @@
+// Copyright Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+//go:build !windows
+
+package main
+
+// Non-Windows counterpart of quit9x.go: Win9x session-end handling is a
+// no-op everywhere else.
+
+import (
+	"tailscale.com/ipn/ipnlocal"
+	"tailscale.com/types/logger"
+)
+
+func ts98QuitListen(logf logger.Logf, lb *ipnlocal.LocalBackend) {}
