@@ -7,10 +7,10 @@
 | upstream | `https://github.com/tailscale/tailscale` |
 | pinned release | **v1.106.4** (tag commit `495fc46`) |
 | live branch | **`pin-v1.106.4`** |
-| delta from the tag | **9 files, +294 / −19** of code, in 2 commits |
+| delta from the tag | **13 files, +362 / −19** of code, in 3 commits |
 
-Note: `git diff --stat v1.106.4..pin-v1.106.4` reports **11 files, +399**. That is
-the 9-file code layer above **plus these two documentation files** (105 lines).
+Note: raw `git diff --stat v1.106.4..pin-v1.106.4` also counts the deliberate
+`.github/` deletion (see below) and these two documentation files.
 To see the code delta alone:
 
 ```
@@ -39,22 +39,41 @@ made it unpushable and made rebasing impossible. This repository was rebuilt fro
 a full clone and the layer re-applied as a patch; the delta is byte-identical
 (9 files, +294/−19, verified against the tag).
 
-## The delta — 9 files
+## The delta — 13 files
 
-Eight are **modifications to upstream files**; one is new. Every modification is a
+Twelve are **modifications to upstream files**; one is new. Every modification is a
 future rebase conflict point, so this list is the thing to keep small.
 
 | file | kind |
 |---|---|
 | `atomicfile/atomicfile_windows.go` | M |
+| `cmd/tailscaled/tailscaled_windows.go` | M |
+| `go.mod` | M |
 | `hostinfo/hostinfo_windows.go` | M |
+| `ipn/ipnauth/ipnauth_windows.go` | M |
 | `net/netmon/interfaces_windows.go` | M |
 | `net/netmon/netmon_win9x.go` | **A — new** |
 | `net/netmon/netmon_windows.go` | M |
 | `net/netmon/polling.go` | M |
 | `net/netns/netns_windows.go` | M |
 | `net/tshttpproxy/tshttpproxy_windows.go` | M |
+| `safesocket/pipe_windows.go` | M |
 | `util/winutil/winenv/winenv_windows.go` | M |
+
+**The tailscaled-on-9x group** (`cmd/tailscaled`, `ipn/ipnauth`, `safesocket`,
+`go.mod`) is the second layer, g98#45: it makes `cmd/tailscaled` itself boot and
+serve LocalAPI on 9x, where the tsnet-based `ts98` client did not exercise these
+paths. Four parts: (1) `go.mod` replaces pointing at `../wireguard-go-98` and
+`../x-sys-98` — the same patches the `ts98` client build carried but the fork
+itself lacked; (2) `tailscaled_windows.go`: no SCM query on 9x (there is no
+service control manager); (3) `safesocket/pipe_windows.go`: on 9x, listen/connect
+fall back to loopback TCP `127.0.0.1:41200` instead of named pipes, because NT
+pipe security (SDDL DACLs, owner SIDs, impersonation) has no 9x counterpart;
+(4) `ipnauth_windows.go` accepts those token-less connections, so LocalAPI
+identity degrades to "one anonymous local user" — exactly the isolation 9x
+offers. **Security note, deliberate:** against NT this drops defense-in-depth
+against other LOCAL processes (on 9x none exists to enforce). Revisit under any
+Win9x-specific security hardening — tracked in the workspace rules to-do.
 
 **Why they change:** several Win32 exports resolve on 98 but are `#120
 ERROR_CALL_NOT_IMPLEMENTED` stubs, so a call can succeed at link time and fail at
@@ -70,17 +89,17 @@ git remote add upstream https://github.com/tailscale/tailscale
 git config remote.upstream.pushurl no-push://invalid
 ```
 
-Then fetch a new tag and replay our two commits onto it:
+Then fetch a new tag and replay our three commits onto it:
 
 ```
 git fetch upstream --tags v1.108.0
 git rebase --onto v1.108.0 v1.106.4 pin-v1.106.4
 ```
 
-Resolve conflicts in the eight files above, then verify the code delta is still
-9 files with the exclude form shown above.
+Resolve conflicts in the twelve files above, then verify the code delta is still
+13 files with the exclude form shown above.
 
-Do not merge upstream into this branch. Rebase only, so the delta stays two
+Do not merge upstream into this branch. Rebase only, so the delta stays three
 commits deep and reviewable.
 
 `.github/workflows/` was **deleted on purpose** (2026-12-13): this is a private

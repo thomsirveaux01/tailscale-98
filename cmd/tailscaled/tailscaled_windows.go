@@ -60,6 +60,7 @@ import (
 	"tailscale.com/util/syspolicy/policyclient"
 	"tailscale.com/util/winutil"
 	"tailscale.com/util/winutil/gp"
+	"tailscale.com/util/winutil/winenv"
 	"tailscale.com/version"
 	"tailscale.com/wf"
 )
@@ -143,6 +144,11 @@ func tstunNewWithWindowsRetries(logf logger.Logf, tunName string) (_ tun.Device,
 }
 
 var isWindowsService = sync.OnceValue(func() bool {
+	// go98-patch: 9x has no service control manager; the SCM query fails and
+	// the log.Fatalf below would kill startup before main() runs.
+	if winenv.IsWin9x() {
+		return false
+	}
 	v, err := svc.IsWindowsService()
 	if err != nil {
 		log.Fatalf("svc.IsWindowsService failed: %v", err)

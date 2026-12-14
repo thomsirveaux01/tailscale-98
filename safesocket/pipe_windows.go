@@ -18,9 +18,36 @@ import (
 
 	"github.com/tailscale/go-winio"
 	"golang.org/x/sys/windows"
+	"tailscale.com/util/winutil/winenv"
 )
 
+// go98-patch: LocalAPI transport fallback for Windows 9x.
+//
+// The NT pipe path below authenticates with SDDL security descriptors, owner
+// SIDs, and impersonation. None of those primitives exist on 9x: the 9x kernel
+// has no per-object security and no per-user identity, so the NT security model
+// cannot be reproduced there, only translated. On 9x we fall back to a fixed
+// loopback TCP port instead of a named pipe. That preserves the network-facing
+// half of the guarantee (LocalAPI is reachable only from this machine; 9x
+// cannot forward loopback traffic off-box) and matches the local half to what
+// 9x can enforce (every local process already has full access to everything,
+// so there is no local-process isolation to lose).
+//
+// Consequence, recorded deliberately: defense-in-depth against other LOCAL
+// processes is gone relative to NT. On NT the pipe DACL would at least stop a
+// hostile same-user process; on 98 nothing can. Revisit this whenever
+// Win9x-specific security hardening is considered (see rules.md to-do).
+//
+// Both ends of the connection live in this tree, and the port is fixed, so the
+// --socket path argument is ignored on 9x; clients and server agree on
+// loopback9xAddr by construction.
+const loopback9xAddr = "127.0.0.1:41200"
+
 func connect(ctx context.Context, path string) (net.Conn, error) {
+	if winenv.IsWin9x() {
+		// go98-patch: see loopback9xAddr note above.
+		return net.DialTimeout("tcp", loopback9xAddr, 20*time.Second)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	// We use the identification impersonation level so that tailscaled may
@@ -112,11 +139,22 @@ func checkPipeExclusiveToCurrentUser(c net.Conn) error {
 const windowsSDDL = "D:P(A;;GWGR;;;BU)(A;;GWGR;;;SY)"
 
 func init() {
+	// go98-patch: on 9x the *CurrentUser variants deliberately keep their
+	// plain Listen/Connect fallbacks (hooks stay nil in safesocket.go),
+	// because there is no owner SID or DACL to establish or verify; both
+	// land on the loopback9xAddr fallback in listen/connect.
+	if winenv.IsWin9x() {
+		return
+	}
 	listenCurrentUserHook = listenCurrentUser
 	connectCurrentUserHook = connectCurrentUser
 }
 
 func listen(path string) (net.Listener, error) {
+	if winenv.IsWin9x() {
+		// go98-patch: see loopback9xAddr note above.
+		return net.Listen("tcp", loopback9xAddr)
+	}
 	return listenSDDL(path, windowsSDDL)
 }
 

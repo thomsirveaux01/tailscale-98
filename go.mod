@@ -558,3 +558,14 @@ tool (
 	github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 	github.com/stacklok/frizbee
 )
+
+// go98-patch: local patched copy of wireguard-go -- its ipc package
+// init() panics on Win9x over the NT-only SDDL conversion API (same patch
+// the ts98 client build uses; without it cmd/tailscaled panics at startup).
+replace github.com/tailscale/wireguard-go => ../wireguard-go-98
+
+// go98-patch(3/3 in the ts98 client build): patched x/sys copy --
+// GUIDFromString must not depend on ole32!CLSIDFromString, a Win9x stub
+// returning ERROR_CALL_NOT_IMPLEMENTED. Any 98-targeted build of this fork
+// (cmd/tailscaled included) needs this replace.
+replace golang.org/x/sys => ../x-sys-98

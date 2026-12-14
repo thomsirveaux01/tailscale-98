@@ -14,12 +14,25 @@ import (
 	"tailscale.com/safesocket"
 	"tailscale.com/types/logger"
 	"tailscale.com/util/winutil"
+	"tailscale.com/util/winutil/winenv"
 )
 
 // GetConnIdentity extracts the identity information from the connection
 // based on the user who owns the other end of the connection.
 // If c is not backed by a named pipe, an error is returned.
 func GetConnIdentity(logf logger.Logf, c net.Conn) (ci *ConnIdentity, err error) {
+	// go98-patch: on 9x, LocalAPI arrives over safesocket's loopback-TCP
+	// fallback (named pipes there carry no security), so there is no token
+	// or SID to extract. Accept the connection with pid 0 and no token: the
+	// downstream identity checks all degrade to "one anonymous local user"
+	// (WindowsUserID comparisons see two empty UIDs and match; IsLocalSystem
+	// is false; Permissions grants read/write as it does for any Windows
+	// actor). That is exactly the isolation 9x offers. Same rationale and
+	// security note as safesocket's loopback9xAddr; revisit with any
+	// Win9x-specific security hardening.
+	if winenv.IsWin9x() {
+		return &ConnIdentity{conn: c}, nil
+	}
 	ci = &ConnIdentity{conn: c, notWindows: false}
 	wcc, ok := c.(*safesocket.WindowsClientConn)
 	if !ok {
