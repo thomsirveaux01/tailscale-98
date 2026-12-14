@@ -14,6 +14,7 @@ import (
 	"tailscale.com/util/syspolicy/setting"
 	"tailscale.com/util/syspolicy/source"
 	"tailscale.com/util/testenv"
+	"tailscale.com/util/winutil/winenv"
 )
 
 func init() {
@@ -52,6 +53,19 @@ func init() {
 // configureSyspolicy configures syspolicy for use on Windows,
 // either in test or regular builds depending on whether tb has a non-nil value.
 func configureSyspolicy(tb testenv.TB) error {
+	// go98-patch: registering the machine/user policy stores starts with the
+	// current user's SID (user.Current), and 9x's advapi32 account APIs are
+	// #120 stubs — store registration is dead on arrival there. Skip it:
+	// no stores registered, rsop serves defaults, syspolicy is simply off
+	// on 9x. This runs from the init-registered internal.Init.MustDefer, so
+	// the #120 error used to surface on the FIRST rsop.PolicyFor — inside
+	// NewLocalBackend's registerSysPolicyWatch — killing tailscaled at
+	// startup. Measured on ts98-dev 2026-12-14: with the feature disabled
+	// (TS_DISABLE_FEATURE=syspolicy) the daemon boots and serves LocalAPI;
+	// without it it dies here with winapi error #120.
+	if winenv.IsWin9x() {
+		return nil
+	}
 	const localSystemSID = "S-1-5-18"
 	// Always create and register a machine policy store that reads
 	// policy settings from the HKEY_LOCAL_MACHINE registry hive.

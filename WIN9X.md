@@ -7,7 +7,7 @@
 | upstream | `https://github.com/tailscale/tailscale` |
 | pinned release | **v1.106.4** (tag commit `495fc46`) |
 | live branch | **`pin-v1.106.4`** |
-| delta from the tag | **13 files, +362 / −19** of code, in 3 commits |
+| delta from the tag | **14 files, +376 / −19** of code, in 4 commits |
 
 Note: raw `git diff --stat v1.106.4..pin-v1.106.4` also counts the deliberate
 `.github/` deletion (see below) and these two documentation files.
@@ -39,9 +39,9 @@ made it unpushable and made rebasing impossible. This repository was rebuilt fro
 a full clone and the layer re-applied as a patch; the delta is byte-identical
 (9 files, +294/−19, verified against the tag).
 
-## The delta — 13 files
+## The delta — 14 files
 
-Twelve are **modifications to upstream files**; one is new. Every modification is a
+Thirteen are **modifications to upstream files**; one is new. Every modification is a
 future rebase conflict point, so this list is the thing to keep small.
 
 | file | kind |
@@ -58,6 +58,7 @@ future rebase conflict point, so this list is the thing to keep small.
 | `net/netns/netns_windows.go` | M |
 | `net/tshttpproxy/tshttpproxy_windows.go` | M |
 | `safesocket/pipe_windows.go` | M |
+| `util/syspolicy/syspolicy_windows.go` | M |
 | `util/winutil/winenv/winenv_windows.go` | M |
 
 **The tailscaled-on-9x group** (`cmd/tailscaled`, `ipn/ipnauth`, `safesocket`,
@@ -75,6 +76,13 @@ offers. **Security note, deliberate:** against NT this drops defense-in-depth
 against other LOCAL processes (on 9x none exists to enforce). Revisit under any
 Win9x-specific security hardening — tracked in the workspace rules to-do.
 
+The **syspolicy guard** (`util/syspolicy/syspolicy_windows.go`, g98#46) is part of
+the same effort: the store registration starts with `user.Current()`, and 9x's
+advapi32 account APIs are `#120` stubs, so on 9x the registration is skipped and
+syspolicy is simply off. Without it the deferred init error surfaces inside
+`NewLocalBackend` and tailscaled dies at startup (measured both ways on
+`ts98-dev`: `TS_DISABLE_FEATURE=syspolicy` boots, no guard dies).
+
 **Why they change:** several Win32 exports resolve on 98 but are `#120
 ERROR_CALL_NOT_IMPLEMENTED` stubs, so a call can succeed at link time and fail at
 run time. The layer routes those subsystems around the unavailable APIs.
@@ -89,17 +97,17 @@ git remote add upstream https://github.com/tailscale/tailscale
 git config remote.upstream.pushurl no-push://invalid
 ```
 
-Then fetch a new tag and replay our three commits onto it:
+Then fetch a new tag and replay our four commits onto it:
 
 ```
 git fetch upstream --tags v1.108.0
 git rebase --onto v1.108.0 v1.106.4 pin-v1.106.4
 ```
 
-Resolve conflicts in the twelve files above, then verify the code delta is still
-13 files with the exclude form shown above.
+Resolve conflicts in the thirteen files above, then verify the code delta is still
+14 files with the exclude form shown above.
 
-Do not merge upstream into this branch. Rebase only, so the delta stays three
+Do not merge upstream into this branch. Rebase only, so the delta stays four
 commits deep and reviewable.
 
 `.github/workflows/` was **deleted on purpose** (2026-12-13): this is a private
