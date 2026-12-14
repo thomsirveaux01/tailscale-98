@@ -167,6 +167,38 @@ func isPartialOrDeleted(s string) bool {
 	return strings.HasSuffix(s, deletedSuffix) || strings.HasSuffix(s, partialSuffix)
 }
 
+// sanitizeBaseName normalizes a RECEIVED filename to something FAT-legal on
+// 9x before validation runs: Unicode space characters (including the narrow
+// no-break space U+202F that macOS puts before "AM"/"PM" in screenshot names,
+// which caused real Taildrop sends from the Mac to bounce with a 400) become
+// a plain ASCII space, and every other rune FAT or the ANSI code page cannot
+// carry — path separators, the Windows-reserved set, '?', any non-ASCII, any
+// non-graphic — becomes '_'.
+//
+// The contract is DELIVERY: a weirdly-named file should arrive under a
+// slightly transformed name rather than bounce (human decision, 2026-12-14).
+// validateBaseName still runs afterward as a backstop for structural problems
+// sanitization cannot fix — traversal, empties, .partial/.deleted suffixes —
+// which remain honest 400s.
+func sanitizeBaseName(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		switch {
+		case r == '\u00A0' || r == '\u1680' || (r >= '\u2000' && r <= '\u200A') ||
+			r == '\u202F' || r == '\u205F' || r == '\u3000':
+			b.WriteRune(' ')
+		case r == '/' || r == '\\' || r == ':' || r == '*' || r == '?' ||
+			r == '"' || r == '<' || r == '>' || r == '|' || r > unicode.MaxASCII ||
+			!unicode.IsGraphic(r):
+			b.WriteRune('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func validateBaseName(name string) error {
 	if !utf8.ValidString(name) ||
 		strings.TrimSpace(name) != name ||

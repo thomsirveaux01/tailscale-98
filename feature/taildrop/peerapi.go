@@ -62,23 +62,38 @@ func handlePeerPutWithBackend(h ipnlocal.PeerAPIHandler, ext extensionForPut, w 
 	}
 
 	if !canPutFile(h) {
+		// go98: every rejection branch below logs method + escaped path so
+		// TS98D.LOG can answer "where did the sender's request die?" without
+		// guessing (upstream rejects silently; that was undiagnosable on 9x).
+		h.Logf("taildrop: put REJECTED 403 no-send-cap from %v path=%q", h.Peer().ComputedName, r.URL.EscapedPath())
 		http.Error(w, ErrNoTaildrop.Error(), http.StatusForbidden)
 		return
 	}
 	if !ext.hasCapFileSharing() {
+		h.Logf("taildrop: put REJECTED 403 no-filesharing-cap from %v path=%q", h.Peer().ComputedName, r.URL.EscapedPath())
 		http.Error(w, ErrNoTaildrop.Error(), http.StatusForbidden)
 		return
 	}
 	rawPath := r.URL.EscapedPath()
 	prefix, ok := strings.CutPrefix(rawPath, "/v0/put/")
 	if !ok {
+		h.Logf("taildrop: put REJECTED 403 bad-prefix path=%q", rawPath)
 		http.Error(w, "misconfigured internals", http.StatusForbidden)
 		return
 	}
 	baseName, err := url.PathUnescape(prefix)
 	if err != nil {
+		h.Logf("taildrop: put REJECTED 400 unescape path=%q err=%v", rawPath, err)
 		http.Error(w, ErrInvalidFileName.Error(), http.StatusBadRequest)
 		return
+	}
+	// go98: delivery over strictness — normalize the received name (Unicode
+	// spaces → space, FAT-hostile runes → '_') before validation; see
+	// sanitizeBaseName. Applies to both the resume GET and the PUT so
+	// partial-file matching stays consistent.
+	if s := sanitizeBaseName(baseName); s != baseName {
+		h.Logf("taildrop: sanitized name %q -> %q", baseName, s)
+		baseName = s
 	}
 	enc := json.NewEncoder(w)
 	switch r.Method {
@@ -100,6 +115,7 @@ func handlePeerPutWithBackend(h ipnlocal.PeerAPIHandler, ext extensionForPut, w 
 			// Stream all the block hashes for the specified file.
 			next, close, err := taildropMgr.HashPartialFile(id, baseName)
 			if err != nil {
+				h.Logf("taildrop: get REJECTED 500 hash-partial name=%q err=%v", baseName, err)
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -141,12 +157,16 @@ func handlePeerPutWithBackend(h ipnlocal.PeerAPIHandler, ext extensionForPut, w 
 			h.Logf("got put of %s in %v from %v/%v", approxSize(n), d, h.RemoteAddr().Addr(), h.Peer().ComputedName)
 			io.WriteString(w, "{}\n")
 		case ErrNoTaildrop:
+			h.Logf("taildrop: put REJECTED 403 name=%q err=%v", baseName, err)
 			http.Error(w, err.Error(), http.StatusForbidden)
 		case ErrInvalidFileName:
+			h.Logf("taildrop: put REJECTED 400 name=%q", baseName)
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		case ErrFileExists:
+			h.Logf("taildrop: put REJECTED 409 exists name=%q", baseName)
 			http.Error(w, err.Error(), http.StatusConflict)
 		default:
+			h.Logf("taildrop: put REJECTED 500 name=%q len=%d off=%d err=%v", baseName, r.ContentLength, offset, err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 	default:
