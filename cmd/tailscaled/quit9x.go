@@ -20,8 +20,17 @@ package main
 // wire; the control plane learns we are gone by absence), so OnQuit only
 // logs. Exit code 0: measured — a 9x DOS box closes on the PIF flag, not the
 // code (internal/quit98's watchdog comment).
+//
+// OBSERVABILITY (g98#55): the daemon's console is usually HIDDEN (the tray
+// spawns it), so everything quit98 says used to be invisible — and after the
+// first field failure (ts98-se-2 and the ME node hit the "must quit" dialog
+// on reboots, human 2026-12-14) there was no way to tell whether the window
+// was ever created. Every line therefore goes to C:\TS98\TS98DQUIT.LOG as
+// well as the console: open-write-close per line (no O_APPEND — broken on 9x,
+// rules.md §10), single writer, append-by-seek.
 
 import (
+	"os"
 	"time"
 
 	"tailscale.com/internal/quit98"
@@ -29,12 +38,25 @@ import (
 	"tailscale.com/types/logger"
 )
 
+const ts98QuitLogPath = `C:\TS98\TS98DQUIT.LOG`
+
+func ts98QuitNote(logf logger.Logf, line string) {
+	logf("%s", line)
+	f, err := os.OpenFile(ts98QuitLogPath, os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
+		return
+	}
+	f.Seek(0, 2) // seek-to-end append; O_APPEND is rejected on 9x
+	f.WriteString(line + "\r\n")
+	f.Close()
+}
+
 // ts98QuitListen starts the end-session listener for the life of the process.
 func ts98QuitListen(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 	a := quit98.Start(quit98.Options{
 		Name:  "ts98d",
-		Note:  func(s string) { logf("%s", s) },
+		Note:  func(s string) { ts98QuitNote(logf, s) },
 		Grace: 3 * time.Second,
 	})
-	logf("%s", a.Status())
+	ts98QuitNote(logf, a.Status())
 }
