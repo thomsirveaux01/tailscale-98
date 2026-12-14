@@ -83,5 +83,10 @@ Resolve conflicts in the eight files above, then verify the code delta is still
 Do not merge upstream into this branch. Rebase only, so the delta stays two
 commits deep and reviewable.
 
+`.github/workflows/` was **deleted on purpose** (2026-12-13): this is a private
+repo and the 29 inherited upstream CI workflows were burning billable Actions
+minutes — 8 of them on daily schedules. Do not restore them on a rebase; if an
+upstream rebase reintroduces the directory, delete it again.
+
 Every file you convert from a modification into a build-tag-gated *new* file is
 one fewer future conflict. That is the highest-leverage work available here.
