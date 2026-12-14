@@ -133,7 +133,9 @@ func TestRename(t *testing.T) {
 
 func TestNameValidation(t *testing.T) {
 	fops, dir := newTestOps(t)
-	for _, bad := range []string{"", ".", "..", "../escape", `a\b`, "a/b", " leading"} {
+	// go98 (g98#61): '?' and non-ASCII are rejected on 9x — FAT/ANSI cannot
+	// carry them, and upstream let them through to a confusing winapi #2.
+	for _, bad := range []string{"", ".", "..", "../escape", `a\b`, "a/b", " leading", "q?mark.png", "éç.txt", "emoji-🎮.txt"} {
 		if _, _, err := fops.OpenWriter(bad, 0, 0o600); err == nil {
 			t.Errorf("OpenWriter(%q) succeeded, want error", bad)
 		}

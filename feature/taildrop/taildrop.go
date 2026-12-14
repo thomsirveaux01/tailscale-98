@@ -144,6 +144,22 @@ func validFilenameRune(r rune) bool {
 		// sent.
 		return false
 	}
+	// go98 (g98#61): Win9x rejects two more classes, measured on ts98-dev
+	// 2026-12-14 — and both surface as a confusing "winapi error #2"
+	// (ERROR_FILE_NOT_FOUND) deep in CreateFile/MoveFileA rather than as a
+	// validation error, because FAT + the ANSI code page simply cannot carry
+	// them:
+	//   - '?' is not a legal FAT name character (9x maps it to #2 at Create);
+	//   - any non-ASCII rune is unreliable: emoji/non-Latin-1 fail at Create,
+	//     and even Latin-1 (e.g. "éç") creates but then FAILS at the final
+	//     rename, leaving an orphaned .partial.
+	// Upstream allows these on NTFS, but this fork ships to 9x only, so the
+	// honest contract is: ASCII-only, FAT-legal base names. Rejecting here
+	// turns all of the above into a clean 400 ErrInvalidFileName instead of a
+	// 500 with a redacted path and a misleading errno.
+	if r == '?' || r > unicode.MaxASCII {
+		return false
+	}
 	return unicode.IsGraphic(r)
 }
 
