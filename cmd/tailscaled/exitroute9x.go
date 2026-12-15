@@ -69,6 +69,7 @@ type exitRoute struct {
 	// long enough to be considered working resets the backoff.
 	appliedAt   time.Time // when applied became ourIP
 	lastFail    time.Time // when the last probe collapsed
+	lastVerify  time.Time // last route-table drift check
 	fails       int       // consecutive collapsed probes
 	wasSelected bool      // last tick's exit-selected state; an unset->set
 	// transition is a fresh user choice and clears the backoff
@@ -260,6 +261,21 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 		ts98Apply(ts98ExitRoute.physGW, logf)
 		return
 	}
+	// Drift verification: the applied model is process-local memory; anything
+	// else that moves the route (a manual route command, a DHCP renewal) would
+	// otherwise be invisible until the next want!=applied transition. Every 2
+	// minutes, compare the table against what we believe is in place and
+	// re-apply on mismatch. (Only when something is applied at all.)
+	if ts98ExitRoute.applied.IsValid() &&
+		time.Since(ts98ExitRoute.lastVerify) >= verifyEvery {
+		ts98ExitRoute.lastVerify = time.Now()
+		if _, a, err := routePrintGws(); err == nil && a.IsValid() && a != ts98ExitRoute.applied {
+			logf("ts98 exit-route: route drifted to %s (believed %s) — re-applying",
+				a, ts98ExitRoute.applied)
+			ts98Apply(ts98ExitRoute.applied, logf)
+		}
+	}
+
 	// A swap that survives is a success: forget the failures.
 	if swapped && online && time.Since(ts98ExitRoute.appliedAt) >= surviveReset {
 		if ts98ExitRoute.fails > 0 {
@@ -289,7 +305,10 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 	ts98Apply(want, logf)
 }
 
-const surviveReset = 10 * time.Minute
+const (
+	surviveReset = 10 * time.Minute
+	verifyEvery  = 2 * time.Minute
+)
 
 // backoff is the wait before the next probe swap after a collapse: 5 minutes,
 // doubling per failure to an hour cap. A fresh daemon (or a fresh selection —
