@@ -33,6 +33,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -154,6 +155,51 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(trayStatusOf(lb, started))
 	})
+	// go98 (g98#71): /nodes — the GUI's node list, as a FLAT line protocol.
+	// The /status JSON schema is load-bearing for the tray's byte-window
+	// scanner; the C GUI gets something it can parse with strtok instead:
+	// one line per node, tab-separated:
+	//   tag \t name \t ip \t online \t lastSeen \t exitOpt \t exitSel \t os
+	// tag is "self" or "peer"; online is true/false; lastSeen is RFC3339 or
+	// "-"; the exit flags are true/false. Plain text, one Write.
+	mux.HandleFunc("/nodes", func(w http.ResponseWriter, r *http.Request) {
+		st := lb.Status()
+		w.Header().Set("Content-Type", "text/plain")
+		if st == nil {
+			w.Write([]byte("self\t-\t-\tfalse\t-\tfalse\tfalse\t-\n"))
+			return
+		}
+		var b strings.Builder
+		add := func(tag string, p *ipnstate.PeerStatus) {
+			name, ip, os := "-", "-", "-"
+			seen, on, eo, es := "-", false, false, false
+			if p != nil {
+				if p.HostName != "" {
+					name = p.HostName
+				}
+				if len(p.TailscaleIPs) > 0 {
+					ip = p.TailscaleIPs[0].String()
+				}
+				if p.OS != "" {
+					os = p.OS
+				}
+				if !p.LastSeen.IsZero() {
+					seen = p.LastSeen.Format(time.RFC3339)
+				}
+				on = p.Online
+				eo = p.ExitNodeOption
+				es = p.ExitNode
+			}
+			fmt.Fprintf(&b, "%s\t%s\t%s\t%t\t%s\t%t\t%t\t%s\n",
+				tag, name, ip, on, seen, eo, es, os)
+		}
+		add("self", st.Self)
+		for _, p := range st.Peer {
+			add("peer", p)
+		}
+		w.Write([]byte(b.String()))
+	})
+
 	mux.HandleFunc("/up", func(w http.ResponseWriter, r *http.Request) {
 		if err := ts98TrayWant(lb, true); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
