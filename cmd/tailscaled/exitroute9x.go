@@ -50,6 +50,7 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"tailscale.com/ipn"
@@ -57,6 +58,17 @@ import (
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/types/logger"
 )
+
+// ts98Exec is exec.Command with the child's console window suppressed. TS98.EXE
+// is GUI-subsystem (no console of its own), so on 98 every console child
+// otherwise gets a fresh DOS box — the "ROUTE" flash storm reported 2026-12-15
+// (one startup burst of ~105, then one per tick while swapped). HideWindow
+// rides STARTF_USESHOWWINDOW/SW_HIDE through the Go-98 fork's 9x spawn path.
+func ts98Exec(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd
+}
 
 type exitRoute struct {
 	physGW    netip.Addr // captured physical gateway; valid once havePhys
@@ -98,7 +110,7 @@ var ts98ExitRoute exitRoute
 // routePrintGws runs `route print` and returns the persistent-default and
 // active-default gateways, whichever the output provides.
 func routePrintGws() (persistent, active netip.Addr, err error) {
-	out, err := exec.Command("route.exe", "print").Output()
+	out, err := ts98Exec("route.exe", "print").Output()
 	if err != nil {
 		return persistent, active, err
 	}
@@ -151,7 +163,7 @@ func ipconfigGateway() (netip.Addr, error) {
 	// reasons that do not invalidate the output (measured 2026-12-15: the
 	// daemon's ipconfig /all exited 1 yet the BAT-captured output was fine —
 	// and Output() hands back the bytes alongside the exit error anyway).
-	out, _ := exec.Command("ipconfig.exe", "/all").Output()
+	out, _ := ts98Exec("ipconfig.exe", "/all").Output()
 	for _, line := range strings.Split(string(out), "\n") {
 		i := strings.Index(line, "Default Gateway")
 		if i < 0 {
@@ -185,10 +197,10 @@ func isTailnetIP(a netip.Addr) bool {
 // did not record route.exe's success text, and a strict text check would
 // turn a working apply into a 30 s retry loop.
 func routeSetDefault(gw netip.Addr) error {
-	if delOut, err := exec.Command("route.exe", "delete", "0.0.0.0").CombinedOutput(); err != nil {
+	if delOut, err := ts98Exec("route.exe", "delete", "0.0.0.0").CombinedOutput(); err != nil {
 		_ = delOut // "not found" on a machine with no default route: fine
 	}
-	_, err := exec.Command("route.exe", "add", "0.0.0.0", "mask", "0.0.0.0", gw.String()).CombinedOutput()
+	_, err := ts98Exec("route.exe", "add", "0.0.0.0", "mask", "0.0.0.0", gw.String()).CombinedOutput()
 	return err
 }
 
@@ -424,7 +436,7 @@ func (e *exitRoute) desiredCarves(lb *ipnlocal.LocalBackend, st *ipnstate.Status
 func routeHosts(gw netip.Addr) map[netip.Addr]bool {
 	out := map[netip.Addr]bool{}
 	gws := gw.String()
-	rp, err := exec.Command("route.exe", "print").Output()
+	rp, err := ts98Exec("route.exe", "print").Output()
 	if err != nil {
 		return out
 	}
@@ -451,14 +463,14 @@ func routeHosts(gw netip.Addr) map[netip.Addr]bool {
 }
 
 func routeAddHost(ip, gw netip.Addr) error {
-	_, err := exec.Command("route.exe", "add", ip.String(), "mask", "255.255.255.255", gw.String()).CombinedOutput()
+	_, err := ts98Exec("route.exe", "add", ip.String(), "mask", "255.255.255.255", gw.String()).CombinedOutput()
 	return err
 }
 
 // routeDelHost deletes by destination alone; 98 accepts that for a /32
 // (verified on ts98-dev 2026-12-15).
 func routeDelHost(ip netip.Addr) error {
-	_, err := exec.Command("route.exe", "delete", ip.String()).CombinedOutput()
+	_, err := ts98Exec("route.exe", "delete", ip.String()).CombinedOutput()
 	return err
 }
 
