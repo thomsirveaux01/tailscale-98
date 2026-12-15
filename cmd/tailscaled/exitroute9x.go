@@ -43,13 +43,18 @@ package main
 // bar — is unaffected. Per-adapter DNS on 98 is unmeasured (to-do X1).
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"net/netip"
+	"net/url"
 	"os/exec"
 	"strings"
 	"time"
 
+	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnlocal"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/types/logger"
 )
 
@@ -73,6 +78,19 @@ type exitRoute struct {
 	fails       int       // consecutive collapsed probes
 	wasSelected bool      // last tick's exit-selected state; an unset->set
 	// transition is a fresh user choice and clears the backoff
+
+	// Carve-outs (g98#81): /32 routes via physGW keeping the node's own
+	// infrastructure off the tunnel while the default route is swapped — the
+	// 9x form of the transport exemption every upstream platform does with
+	// packet marks or socket binds (docs/17 §5.6). carved tracks what we
+	// installed; dnsCache memoizes infrastructure hostname lookups.
+	carved   map[netip.Addr]bool
+	dnsCache map[string]dnsCacheEnt
+}
+
+type dnsCacheEnt struct {
+	ips []netip.Addr
+	exp time.Time
 }
 
 var ts98ExitRoute exitRoute
@@ -298,11 +316,203 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 	ts98ExitRoute.wasSelected = selected
 
 	want := ts98ExitRoute.physGW
-	if st.BackendState == "Running" && ourIP.IsValid() && selected &&
-		time.Since(ts98ExitRoute.lastFail) >= ts98ExitRoute.backoff() {
+	swapping := st.BackendState == "Running" && ourIP.IsValid() && selected &&
+		time.Since(ts98ExitRoute.lastFail) >= ts98ExitRoute.backoff()
+	if swapping {
+		// Carve-outs go in BEFORE the flip: while the default still points at
+		// the physical gateway nothing loops, so this installs the exemptions
+		// without racing the collapse they exist to prevent. (g98#81)
+		ts98ExitRoute.carveSync(ts98ExitRoute.desiredCarves(lb, st, logf), logf)
 		want = ourIP
+	} else if len(ts98ExitRoute.carved) > 0 {
+		ts98ExitRoute.carveClear(logf)
 	}
 	ts98Apply(want, logf)
+}
+
+const carveDNSCache = 10 * time.Minute
+
+// resolveIPs4 caches IPv4 lookups (including failures) for carveDNSCache so a
+// 30 s tick does not hammer DNS. The system resolver is reached over the
+// physical adapter's on-link subnet, so this works even while the tunnel owns
+// the default route.
+func (e *exitRoute) resolveIPs4(host string, logf logger.Logf) []netip.Addr {
+	if ent, ok := e.dnsCache[host]; ok && time.Now().Before(ent.exp) {
+		return ent.ips
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var ips []netip.Addr
+	if addrs, err := net.DefaultResolver.LookupIP(ctx, "ip4", host); err == nil {
+		for _, ip := range addrs {
+			if a, ok := netip.AddrFromSlice(ip); ok && a.Is4() {
+				ips = append(ips, a)
+			}
+		}
+	} else {
+		logf("ts98 exit-route: resolve %s: %v", host, err)
+	}
+	if e.dnsCache == nil {
+		e.dnsCache = map[string]dnsCacheEnt{}
+	}
+	e.dnsCache[host] = dnsCacheEnt{ips: ips, exp: time.Now().Add(carveDNSCache)}
+	return ips
+}
+
+// desiredCarves is the set of IPs the node's own traffic must bypass while the
+// default route is at our adapter: peers' current WireGuard endpoints, every
+// DERP relay (IPv4 literal or resolved hostname), and the control plane. Tailnet-
+// range addresses are never carved — that traffic is supposed to ride the tunnel.
+func (e *exitRoute) desiredCarves(lb *ipnlocal.LocalBackend, st *ipnstate.Status, logf logger.Logf) map[netip.Addr]bool {
+	set := make(map[netip.Addr]bool)
+	add := func(a netip.Addr) {
+		if a.IsValid() && a.Is4() && !isTailnetIP(a) {
+			set[a] = true
+		}
+	}
+	for _, ps := range st.Peer {
+		if ps == nil || ps.CurAddr == "" {
+			continue
+		}
+		if ap, err := netip.ParseAddrPort(ps.CurAddr); err == nil {
+			add(ap.Addr())
+		}
+	}
+	if dm := lb.DERPMap(); dm != nil {
+		for _, region := range dm.Regions {
+			if region == nil {
+				continue
+			}
+			for _, n := range region.Nodes {
+				if n == nil {
+					continue
+				}
+				switch {
+				case n.IPv4 != "" && n.IPv4 != "none":
+					if a, err := netip.ParseAddr(n.IPv4); err == nil {
+						add(a)
+					}
+				case n.HostName != "":
+					for _, a := range e.resolveIPs4(n.HostName, logf) {
+						add(a)
+					}
+				}
+			}
+		}
+	}
+	// The control-plane URL lives in prefs (set at first Start, no policy
+	// overrides in our deployments) — reading it here keeps local.go unpatched.
+	controlURL := lb.Prefs().ControlURL()
+	if controlURL == "" {
+		controlURL = ipn.DefaultControlURL
+	}
+	if u, err := url.Parse(controlURL); err == nil && u.Hostname() != "" {
+		if a, err := netip.ParseAddr(u.Hostname()); err == nil {
+			add(a)
+		} else {
+			for _, a := range e.resolveIPs4(u.Hostname(), logf) {
+				add(a)
+			}
+		}
+	}
+	return set
+}
+
+// routeHosts returns the /32 destinations in the active table whose gateway is
+// gw — the carve-out signature; system /32s (own IP, broadcast) point at
+// 127.0.0.1 or 0.0.0.0, never at a physical gateway.
+func routeHosts(gw netip.Addr) map[netip.Addr]bool {
+	out := map[netip.Addr]bool{}
+	gws := gw.String()
+	rp, err := exec.Command("route.exe", "print").Output()
+	if err != nil {
+		return out
+	}
+	section := 0
+	for _, line := range strings.Split(string(rp), "\n") {
+		switch {
+		case strings.Contains(line, "Persistent Routes:"):
+			section = 1
+		case strings.Contains(line, "Active Routes:"):
+			section = 2
+		}
+		if section != 2 {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) < 3 || f[1] != "255.255.255.255" || f[2] != gws {
+			continue
+		}
+		if a, perr := netip.ParseAddr(f[0]); perr == nil && a.Is4() {
+			out[a] = true
+		}
+	}
+	return out
+}
+
+func routeAddHost(ip, gw netip.Addr) error {
+	_, err := exec.Command("route.exe", "add", ip.String(), "mask", "255.255.255.255", gw.String()).CombinedOutput()
+	return err
+}
+
+// routeDelHost deletes by destination alone; 98 accepts that for a /32
+// (verified on ts98-dev 2026-12-15).
+func routeDelHost(ip netip.Addr) error {
+	_, err := exec.Command("route.exe", "delete", ip.String()).CombinedOutput()
+	return err
+}
+
+// carveSync makes the installed /32 carve-outs match desired: add what the
+// table lacks, delete what the set dropped. Table-driven, so a /32 lost
+// externally is re-added on the next tick while swapped.
+func (e *exitRoute) carveSync(desired map[netip.Addr]bool, logf logger.Logf) {
+	if e.carved == nil {
+		e.carved = map[netip.Addr]bool{}
+	}
+	actual := routeHosts(e.physGW)
+	added, removed := 0, 0
+	for ip := range desired {
+		if actual[ip] {
+			e.carved[ip] = true // already present: adopt, do not re-add
+			continue
+		}
+		if err := routeAddHost(ip, e.physGW); err != nil {
+			logf("ts98 exit-route: carve add %s failed: %v", ip, err)
+			continue
+		}
+		e.carved[ip] = true
+		added++
+	}
+	for ip := range e.carved {
+		if desired[ip] {
+			continue
+		}
+		if actual[ip] {
+			if err := routeDelHost(ip); err != nil {
+				logf("ts98 exit-route: carve delete %s failed: %v", ip, err)
+			}
+		}
+		delete(e.carved, ip)
+		removed++
+	}
+	if added > 0 || removed > 0 {
+		logf("ts98 exit-route: carve-outs +%d/-%d (total %d via %s)", added, removed, len(e.carved), e.physGW)
+	}
+}
+
+// carveClear removes every installed carve-out — called when the default route
+// goes back to the physical gateway so a clean table stays clean.
+func (e *exitRoute) carveClear(logf logger.Logf) {
+	n := 0
+	for ip := range e.carved {
+		if err := routeDelHost(ip); err == nil {
+			n++
+		}
+		delete(e.carved, ip)
+	}
+	if n > 0 {
+		logf("ts98 exit-route: carve-outs cleared (%d)", n)
+	}
 }
 
 const (
