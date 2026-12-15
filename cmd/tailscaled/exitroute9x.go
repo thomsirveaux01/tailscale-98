@@ -36,11 +36,14 @@ package main
 // in place would otherwise record our IP as the physical gateway). If
 // neither is found the pump stays inert and logs once.
 //
-// Known limitation, recorded not chased: SLiRP's resolver (10.0.2.3) is
-// reached via the default route, so while the tunnel owns the default route,
-// plain name resolution rides the tunnel to the exit node and fails unless
-// the tailnet provides DNS. Direct-IP traffic — the project's acceptance
-// bar — is unaffected. Per-adapter DNS on 98 is unmeasured (to-do X1).
+// DNS under the swap, measured 2026-12-15 (ts98-dev): name resolution keeps
+// working while the tunnel owns the default route, because the SLiRP resolver
+// (10.0.2.3) sits on the physical adapter's own subnet and the on-link subnet
+// route outranks the default route — queries never enter the tunnel. The
+// control-plane IP is additionally carved out, and a ping to it during a swap
+// confirmed the direct path (guest-verified: 1/1 reply while swapped). The
+// exit path was confirmed in the same window (ping 8.8.8.8 3/3 TTL=118 via
+// the exit). Per-adapter DNS on 98 remains unmeasured (to-do X1).
 
 import (
 	"context"
