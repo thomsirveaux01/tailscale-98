@@ -43,6 +43,7 @@ package main
 // bar — is unaffected. Per-adapter DNS on 98 is unmeasured (to-do X1).
 
 import (
+	"fmt"
 	"net/netip"
 	"os/exec"
 	"strings"
@@ -116,6 +117,37 @@ func routePrintGws() (persistent, active netip.Addr, err error) {
 	return persistent, active, nil
 }
 
+// ipconfigGateway runs `ipconfig /all` and returns the first non-empty
+// "Default Gateway" value. This is the last-resort physical-gateway source,
+// used when the route table itself points at our own tailnet IP: a daemon
+// restart while a previous (looping) swap is still in place would otherwise
+// deadlock — the active-default capture rejects its own IP and finds nothing
+// else (measured 2026-12-15: the node could never come back). 98's
+// ipconfig prints one "Default Gateway" line per adapter with a value only
+// where the NetTrans DefaultGateway is set; the ts98 adapter has none, so
+// the first value is the physical one. Known caveat: multi-adapter lineups
+// are the parked netconf-identity problem (to-do X2) — same class, not worse.
+func ipconfigGateway() (netip.Addr, error) {
+	out, err := exec.Command("ipconfig.exe", "/all").Output()
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		i := strings.Index(line, "Default Gateway")
+		if i < 0 {
+			continue
+		}
+		rest := strings.TrimSpace(line[i+len("Default Gateway"):])
+		rest = strings.TrimLeft(rest, ".: ")
+		for _, f := range strings.Fields(rest) {
+			if gw, perr := netip.ParseAddr(f); perr == nil && gw.Is4() && !gw.IsUnspecified() {
+				return gw, nil
+			}
+		}
+	}
+	return netip.Addr{}, fmt.Errorf("no Default Gateway value in ipconfig /all")
+}
+
 // routeSetDefault swaps the default route to gw. The delete is expected to
 // fail when no default route exists (a 98 route.exe prints its error);
 // that is not treated as fatal — the add is what matters. Success is judged
@@ -166,16 +198,28 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 			return
 		}
 		gw := p
+		src := "persistent default"
 		if !gw.IsValid() && a.IsValid() && a != ourIP {
-			gw = a
+			gw, src = a, "active default"
 		}
 		if !gw.IsValid() {
-			return // no default route visible yet; retry next tick
+			// The route table's default points at our own IP (a previous swap
+			// survived our last exit) or is absent: fall back to the configured
+			// NetTrans gateway so a restart-while-looping cannot deadlock.
+			if g, err := ipconfigGateway(); err == nil && g.IsValid() && g != ourIP {
+				gw, src = g, "ipconfig /all"
+			} else {
+				if !ts98ExitRoute.inert {
+					ts98ExitRoute.inert = true
+					logf("ts98 exit-route: no physical gateway discoverable (default=%v, ipconfig: %v) — retrying", a, err)
+				}
+				return
+			}
 		}
 		ts98ExitRoute.physGW = gw
 		ts98ExitRoute.havePhys = true
 		ts98ExitRoute.inert = false
-		logf("ts98 exit-route: physical gateway captured: %s", gw)
+		logf("ts98 exit-route: physical gateway captured: %s (from %s)", gw, src)
 		return
 	}
 
