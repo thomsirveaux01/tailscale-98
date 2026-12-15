@@ -166,8 +166,14 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 		return
 	}
 
+	// "An exit node is selected" is ExitNodeID OR ExitNodeIP: the IP form is
+	// what the tray posts, but ipnlocal resolves it to the node's StableNodeID
+	// in the saved profile (measured 2026-12-15: prefs show exit=<ID>, IP zero),
+	// and a CLI-selected exit lands as the ID directly. Checking only the IP
+	// field missed both.
 	want := ts98ExitRoute.physGW
-	if st.BackendState == "Running" && lb.Prefs().ExitNodeIP().IsValid() && ourIP.IsValid() {
+	if st.BackendState == "Running" && ourIP.IsValid() &&
+		(lb.Prefs().ExitNodeID() != "" || lb.Prefs().ExitNodeIP().IsValid()) {
 		want = ourIP
 	}
 	if want == ts98ExitRoute.applied {
