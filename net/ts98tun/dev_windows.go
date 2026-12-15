@@ -137,6 +137,14 @@ type Counts struct {
 	TxNotQueued uint64
 	ARP         uint64 // ARP replies injected (canned mode 12)
 	ARPErr      uint64 // ARP injection failures
+	// ArpForeign: canned replies to a who-has for an address that is NOT a
+	// peer. Exit-node routing produces these by design: once a route points at
+	// this adapter, the 98 stack ARPs for the internet destination itself, and
+	// answering is what makes the frame reach the tunnel at all (measured
+	// 2026-12-15: 8.8.8.8 pings arrived as rxarp and died here as "unknown
+	// peer"). Counted separately from ARP because a rising ArpForeign with no
+	// exit node configured means something is routing at us that should not be.
+	ArpForeign uint64
 }
 
 // Device is a tun.Device over the ts98 miniport.
@@ -645,16 +653,26 @@ func (d *Device) addPeer(ip netip.Addr) error {
 	return nil
 }
 
-// answerARP replies to the stack's ARP REQUEST, but only for an address we
-// recognise as a peer. Anything else is left unanswered on purpose — and logged
-// once, because "the guest is ARPing for X and we do not know X" is exactly the
-// symptom of a netmap or ACL problem, and silence would hide it.
+// answerARP replies to the stack's ARP REQUEST for any unicast IPv4 target,
+// peer or not. A TUN-shaped adapter is a gateway for whatever the OS routes at
+// it: the 98 stack only ARPs on this interface for destinations whose route
+// names it, so answering every unicast who-has is what lets an exit-node route
+// (or any route pointing here) deliver frames to the tunnel — the engine then
+// decides peer-vs-forward-vs-drop. Non-peer answers are counted (ArpForeign)
+// and logged once per address, so "something is routing at us" stays visible
+// instead of hiding inside the peer traffic. Broadcast/multicast targets and
+// our own address are never answered.
 func (d *Device) answerARP(target netip.Addr) {
 	target = target.Unmap()
 	if !target.Is4() {
 		return
 	}
 	tb := target.As4()
+	if target.IsMulticast() || target.IsLoopback() || tb[0] == 0 || tb[0] >= 240 {
+		// never claim a non-unicast address: 0/8, loopback, 224/4, or class E
+		// (240/4, which contains 255.255.255.255 — netip has no IsBroadcast)
+		return
+	}
 	d.mu.Lock()
 	haveOur := d.ourIP.Is4()
 	our := d.ourIP.As4()
@@ -665,15 +683,19 @@ func (d *Device) answerARP(target netip.Addr) {
 		return // our own address is the stack's business, not ours
 	}
 	if !known {
-		d.logOnce("arp-unknown-"+target.String(),
-			"ts98tun: ARP request for %s, not a known peer; left unanswered", target)
-		return
+		d.logOnce("arp-foreign-"+target.String(),
+			"ts98tun: ARP request for %s (not a peer); answering as the routed gateway", target)
 	}
 	// The stack just told us it has no entry. Do not answer it from a
 	// rate-limited cache — answer it.
 	if err := d.addPeer(target); err != nil {
 		d.cfg.Logf("ts98tun: reactive ARP for %s failed: %v", target, err)
 		return
+	}
+	if !known {
+		d.mu.Lock()
+		d.counts.ArpForeign++
+		d.mu.Unlock()
 	}
 	d.cfg.Logf("ts98tun: answered ARP request for %s", target)
 }
@@ -759,10 +781,10 @@ func (d *Device) Diag() string {
 			c.Rx, c.Tx, c.ARP, c.RxARP, c.RxUnknown, c.RxGap, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr,
 			s.FramesSent, s.FramesIndicated, s.TxqDelivered, s.TxqDrops, s.CaptureEnabled, rerr)
 	}
-	return fmt.Sprintf("ts98tun client: rx=%d tx=%d arp=%d noqueue=%d rxarp=%d rxunk=%d rxgap=%d rxbig=%d txnotip4=%d txbig=%d txerr=%d"+
+	return fmt.Sprintf("ts98tun client: rx=%d tx=%d arp=%d arpf=%d noqueue=%d rxarp=%d rxunk=%d rxgap=%d rxbig=%d txnotip4=%d txbig=%d txerr=%d"+
 		" | driver: sent=%d indicated=%d txqDelivered=%d txqDrops=%d capture=%d"+
 		" | raw: inj=%d indic=%d busy=%d rej=%d lastlen=%d",
-		c.Rx, c.Tx, c.ARP, c.TxNotQueued, c.RxARP, c.RxUnknown, c.RxGap, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr,
+		c.Rx, c.Tx, c.ARP, c.ArpForeign, c.TxNotQueued, c.RxARP, c.RxUnknown, c.RxGap, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr,
 		s.FramesSent, s.FramesIndicated, s.TxqDelivered, s.TxqDrops, s.CaptureEnabled,
 		rs.RawInjected, rs.RawIndicated, rs.RawBusy, rs.RawRejected, rs.RawLastLen)
 }
