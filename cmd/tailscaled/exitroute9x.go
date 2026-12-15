@@ -128,10 +128,11 @@ func routePrintGws() (persistent, active netip.Addr, err error) {
 // the first value is the physical one. Known caveat: multi-adapter lineups
 // are the parked netconf-identity problem (to-do X2) — same class, not worse.
 func ipconfigGateway() (netip.Addr, error) {
-	out, err := exec.Command("ipconfig.exe", "/all").Output()
-	if err != nil {
-		return netip.Addr{}, err
-	}
+	// The exit status is deliberately ignored: 9x tools return nonzero for
+	// reasons that do not invalidate the output (measured 2026-12-15: the
+	// daemon's ipconfig /all exited 1 yet the BAT-captured output was fine —
+	// and Output() hands back the bytes alongside the exit error anyway).
+	out, _ := exec.Command("ipconfig.exe", "/all").Output()
 	for _, line := range strings.Split(string(out), "\n") {
 		i := strings.Index(line, "Default Gateway")
 		if i < 0 {
