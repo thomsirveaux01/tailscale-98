@@ -19,12 +19,15 @@ package main
 // nobody holds the file). The console half is untouched, so a manual console
 // run still shows everything it always did.
 //
-// A file-side failure is NEVER silent: the first failure and every 100th after
-// go to the console AND to TS98DQUIT.LOG. The console half stops being
-// readable once the daemon ships console-less (GUI subsystem), so the quit log
-// is the failure sink that always exists. A swallowed append error once made
-// the file look "stuck at startup lines" while the daemon logged happily, and
-// nothing on either side said why.
+// A file-side failure is NEVER silent: the first failure, every 100th after,
+// and at most one note every 60 s go to the console AND to TS98DQUIT.LOG. The
+// console half stops being readable once the daemon ships console-less (GUI
+// subsystem), so the quit log is the failure sink that always exists. A
+// swallowed append error once made the file look "stuck at startup lines" while
+// the daemon logged happily, and nothing on either side said why. The 60 s
+// re-note exists because count-only throttling (#1, #100) can hide a persistent
+// failure for hours on an idle daemon — measured 2026-12-15: a stuck file
+// handle muted every diag line for 20+ minutes with only the #1 note visible.
 
 import (
 	"fmt"
@@ -32,6 +35,7 @@ import (
 	"log"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"tailscale.com/internal/uplog"
 )
@@ -45,14 +49,20 @@ const ts98LogFile = `C:\TS98\TS98D.LOG`
 // one Write is one line.
 type teeWriter struct{ orig io.Writer }
 
-var logfileAppendFails atomic.Int64
+var (
+	logfileAppendFails atomic.Int64
+	// lastFailNoteAt is unix-nano of the last note written, for the 60 s re-note.
+	lastFailNoteAt atomic.Int64
+)
 
 func (t teeWriter) Write(p []byte) (int, error) {
 	n, err := t.orig.Write(p)
 	if s := strings.TrimRight(string(p), "\r\n"); s != "" {
 		if aerr := uplog.Append(s); aerr != nil {
 			fails := logfileAppendFails.Add(1)
-			if fails == 1 || fails%100 == 0 {
+			now := time.Now().UnixNano()
+			last := lastFailNoteAt.Swap(now)
+			if fails == 1 || fails%100 == 0 || now-last >= int64(time.Minute) {
 				msg := fmt.Sprintf("ts98d: LOGFILE APPEND FAILED (#%d): %v", fails, aerr)
 				fmt.Fprintln(t.orig, msg)
 				// second sink: the quit log is always readable, even with no console
