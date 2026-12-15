@@ -26,6 +26,11 @@ package main
 //	POST /shutdown  -> answer, then exit the process 0.5 s later (tray Exit;
 //	                    same grace as the tsnet-era handler, so a console
 //	                    window the tray spawned disappears on its own)
+//	POST /exitnode?ip=<addr>
+//	              -> select that peer as the exit node (g98#80)
+//	POST /exitnode      -> clear the selection (both mask fields set to zero)
+//	              The tray's "Exit node" flyout posts here; the OS default
+//	              route is reconciled daemon-side by exitroute9x.go.
 //
 // It binds only when the node is driver-backed (--tun=ts98), the configuration
 // the tray exists for, and a bind failure is logged, never fatal: the node
@@ -230,6 +235,29 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		}
 		w.Write([]byte("down"))
 	})
+	// go98 (g98#80): /exitnode — the tray flyout's selection channel.
+	// Same EditPrefs surface the real LocalAPI uses: SetExitNodeIP validates
+	// the address against the current netmap (it must exist and offer exit
+	// service), and a request with no ip sets both exit fields to zero, which
+	// clears the selection. MaskedPrefs{ExitNodeIDSet,ExitNodeIPSet} with
+	// zero values IS the clear (ipn/prefs.go ClearExitNode semantics).
+	mux.HandleFunc("/exitnode", func(w http.ResponseWriter, r *http.Request) {
+		mp := &ipn.MaskedPrefs{ExitNodeIDSet: true, ExitNodeIPSet: true}
+		if ipStr := r.URL.Query().Get("ip"); ipStr != "" {
+			var p ipn.Prefs
+			if err := p.SetExitNodeIP(ipStr, lb.Status()); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mp.Prefs.ExitNodeIP = p.ExitNodeIP
+		}
+		if _, err := lb.EditPrefs(mp); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Write([]byte("exitnode ok"))
+	})
+
 	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("shutting down"))
 		if f, ok := w.(http.Flusher); ok {

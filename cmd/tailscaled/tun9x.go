@@ -89,6 +89,7 @@ func ts98Pump(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		if ts98Dev == nil {
 			return
 		}
+		ts98ExitRouteTick(lb, logf)   /* g98#80: throttled to 30 s inside */
 		st := lb.Status()
 		if st == nil {
 			continue
