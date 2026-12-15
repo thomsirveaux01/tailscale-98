@@ -148,6 +148,16 @@ func ipconfigGateway() (netip.Addr, error) {
 	return netip.Addr{}, fmt.Errorf("no Default Gateway value in ipconfig /all")
 }
 
+// isTailnetIP: 100.64.0.0/10 is the carrier-grade NAT range Tailscale draws
+// tailnet addresses from — no physical gateway lives inside it, which makes
+// this a source-independent test for "that address is the tunnel, not the
+// wire" (stronger than comparing against ourIP, which is unknown at startup).
+var tailnetPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+func isTailnetIP(a netip.Addr) bool {
+	return a.IsValid() && tailnetPrefix.Contains(a)
+}
+
 // routeSetDefault swaps the default route to gw. The delete is expected to
 // fail when no default route exists (a 98 route.exe prints its error);
 // that is not treated as fatal — the add is what matters. Success is judged
@@ -197,16 +207,25 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 			}
 			return
 		}
-		gw := p
-		src := "persistent default"
-		if !gw.IsValid() && a.IsValid() && a != ourIP {
-			gw, src = a, "active default"
+		// Candidate order: persistent default, active default, then the
+		// CONFIGURED ipconfig gateway as last resort. Every candidate must
+		// survive isTailnetIP: a physical gateway is never inside 100.64.0.0/10,
+		// and comparing against ourIP alone is not enough — ourIP is unknown in
+		// the first seconds after start (measured 2026-12-15: the capture took
+		// our own tailnet IP as the "physical" gateway in that window and
+		// "restored" the loop forever).
+		gw, src := netip.Addr{}, ""
+		for _, cand := range []struct {
+			addr netip.Addr
+			src  string
+		}{{p, "persistent default"}, {a, "active default"}} {
+			if cand.addr.IsValid() && !isTailnetIP(cand.addr) {
+				gw, src = cand.addr, cand.src
+				break
+			}
 		}
 		if !gw.IsValid() {
-			// The route table's default points at our own IP (a previous swap
-			// survived our last exit) or is absent: fall back to the configured
-			// NetTrans gateway so a restart-while-looping cannot deadlock.
-			if g, err := ipconfigGateway(); err == nil && g.IsValid() && g != ourIP {
+			if g, err := ipconfigGateway(); err == nil && g.IsValid() && !isTailnetIP(g) {
 				gw, src = g, "ipconfig /all"
 			} else {
 				if !ts98ExitRoute.inert {
