@@ -44,6 +44,7 @@ import (
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnlocal"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/logger"
 )
 
@@ -159,20 +160,34 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 	// The /status JSON schema is load-bearing for the tray's byte-window
 	// scanner; the C GUI gets something it can parse with strtok instead:
 	// one line per node, tab-separated:
-	//   tag \t name \t ip \t online \t lastSeen \t exitOpt \t exitSel \t os
+	//   tag \t name \t ip \t online \t lastSeen \t exitOpt \t exitSel \t os \t user
 	// tag is "self" or "peer"; online is true/false; lastSeen is RFC3339 or
-	// "-"; the exit flags are true/false. Plain text, one Write.
+	// "-"; the exit flags are true/false; user is the OWNER's display name
+	// (fallback: login name, then user-<id>) so the GUI can group by user
+	// like the real Tailscale app. Plain text, one Write.
 	mux.HandleFunc("/nodes", func(w http.ResponseWriter, r *http.Request) {
 		st := lb.Status()
 		w.Header().Set("Content-Type", "text/plain")
 		if st == nil {
-			w.Write([]byte("self\t-\t-\tfalse\t-\tfalse\tfalse\t-\n"))
+			w.Write([]byte("self\t-\t-\tfalse\t-\tfalse\tfalse\t-\t-\n"))
 			return
+		}
+		userName := func(id tailcfg.UserID) string {
+			if u, ok := lb.UserProfile(id); ok {
+				if dn := u.DisplayName(); dn != "" {
+					return dn
+				}
+				if ln := u.LoginName(); ln != "" {
+					return ln
+				}
+			}
+			return fmt.Sprintf("user-%d", uint64(id))
 		}
 		var b strings.Builder
 		add := func(tag string, p *ipnstate.PeerStatus) {
 			name, ip, os := "-", "-", "-"
 			seen, on, eo, es := "-", false, false, false
+			user := "-"
 			if p != nil {
 				if p.HostName != "" {
 					name = p.HostName
@@ -189,9 +204,10 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 				on = p.Online
 				eo = p.ExitNodeOption
 				es = p.ExitNode
+				user = userName(p.UserID)
 			}
-			fmt.Fprintf(&b, "%s\t%s\t%s\t%t\t%s\t%t\t%t\t%s\n",
-				tag, name, ip, on, seen, eo, es, os)
+			fmt.Fprintf(&b, "%s\t%s\t%s\t%t\t%s\t%t\t%t\t%s\t%s\n",
+				tag, name, ip, on, seen, eo, es, os, user)
 		}
 		add("self", st.Self)
 		for _, p := range st.Peer {
