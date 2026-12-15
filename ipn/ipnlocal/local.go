@@ -679,6 +679,7 @@ func NewLocalBackend(logf logger.Logf, logID logid.PublicID, sys *tsd.System, lo
 		return nil, fmt.Errorf("failed to create extension host: %w", err)
 	}
 	b.pm.SetExtensionHost(b.extHost)
+	registerWin9xBackgroundProfile(b) // go98-patch: 9x has no session extension; see profiles_win9x.go
 
 	if buildfeatures.HasSystemPolicy {
 		if b.unregisterSysPolicyWatch, err = b.registerSysPolicyWatch(); err != nil {
