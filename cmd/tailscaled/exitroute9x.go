@@ -58,6 +58,19 @@ type exitRoute struct {
 	lastCheck time.Time
 	applied   netip.Addr // last gateway we applied as the default (inert until set)
 	inert     bool       // captured physical gateway never found: log once, retry
+
+	// Safety gate (g98#80): a swap that points the default route at our
+	// adapter collapses the node's own control connection within seconds on
+	// 9x — there is no policy routing to exempt the node's transport (the
+	// loop is measured: self-disco packets, dead handshakes, 2026-12-15).
+	// So a swap is treated as a PROBE: if control dies while we are swapped,
+	// restore immediately and back off from re-probing; a swap that survives
+	// long enough to be considered working resets the backoff.
+	appliedAt   time.Time // when applied became ourIP
+	lastFail    time.Time // when the last probe collapsed
+	fails       int       // consecutive collapsed probes
+	wasSelected bool      // last tick's exit-selected state; an unset->set
+	// transition is a fresh user choice and clears the backoff
 }
 
 var ts98ExitRoute exitRoute
@@ -166,16 +179,74 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 		return
 	}
 
+	swapped := ts98ExitRoute.applied.IsValid() && ts98ExitRoute.applied != ts98ExitRoute.physGW
+	online := st.Self != nil && st.Self.Online
+
+	// Collapse detection: swapped for long enough to have had control, and
+	// control is gone -> the probe failed. Restore now, back off. The 60 s
+	// grace keeps a slow startup (or a DERP-only reconnect) from being
+	// mistaken for a collapse.
+	if swapped && !online && time.Since(ts98ExitRoute.appliedAt) > time.Minute {
+		ts98ExitRoute.fails++
+		ts98ExitRoute.lastFail = time.Now()
+		logf("ts98 exit-route: node offline %ds after the swap — restoring %s "+
+			"(probe %d, backing off %s)",
+			int(time.Since(ts98ExitRoute.appliedAt).Seconds()),
+			ts98ExitRoute.physGW, ts98ExitRoute.fails, ts98ExitRoute.backoff())
+		ts98Apply(ts98ExitRoute.physGW, logf)
+		return
+	}
+	// A swap that survives is a success: forget the failures.
+	if swapped && online && time.Since(ts98ExitRoute.appliedAt) >= surviveReset {
+		if ts98ExitRoute.fails > 0 {
+			logf("ts98 exit-route: swap survived %s — exit routing looks healthy, backoff reset", surviveReset)
+		}
+		ts98ExitRoute.fails = 0
+	}
+
 	// "An exit node is selected" is ExitNodeID OR ExitNodeIP: the IP form is
 	// what the tray posts, but ipnlocal resolves it to the node's StableNodeID
 	// in the saved profile (measured 2026-12-15: prefs show exit=<ID>, IP zero),
 	// and a CLI-selected exit lands as the ID directly. Checking only the IP
 	// field missed both.
+	selected := lb.Prefs().ExitNodeID() != "" || lb.Prefs().ExitNodeIP().IsValid()
+	if selected && !ts98ExitRoute.wasSelected {
+		// A fresh user choice probes immediately, backoff be damned.
+		ts98ExitRoute.fails = 0
+		ts98ExitRoute.lastFail = time.Time{}
+	}
+	ts98ExitRoute.wasSelected = selected
+
 	want := ts98ExitRoute.physGW
-	if st.BackendState == "Running" && ourIP.IsValid() &&
-		(lb.Prefs().ExitNodeID() != "" || lb.Prefs().ExitNodeIP().IsValid()) {
+	if st.BackendState == "Running" && ourIP.IsValid() && selected &&
+		time.Since(ts98ExitRoute.lastFail) >= ts98ExitRoute.backoff() {
 		want = ourIP
 	}
+	ts98Apply(want, logf)
+}
+
+const surviveReset = 10 * time.Minute
+
+// backoff is the wait before the next probe swap after a collapse: 5 minutes,
+// doubling per failure to an hour cap. A fresh daemon (or a fresh selection —
+// both arrive with fails==0) probes immediately.
+func (e *exitRoute) backoff() time.Duration {
+	if e.fails <= 0 {
+		return 0
+	}
+	b := 5 * time.Minute
+	for i := 1; i < e.fails && b < time.Hour; i++ {
+		b *= 2
+	}
+	if b > time.Hour {
+		b = time.Hour
+	}
+	return b
+}
+
+// ts98Apply reconciles the OS default route to want, spawning route.exe only
+// on real drift. Extracted so the collapse path and the normal path share it.
+func ts98Apply(want netip.Addr, logf logger.Logf) {
 	if want == ts98ExitRoute.applied {
 		return
 	}
@@ -183,6 +254,9 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 	if _, a, err := routePrintGws(); err == nil && a.IsValid() {
 		if a == want {
 			ts98ExitRoute.applied = a
+			if a != ts98ExitRoute.physGW {
+				ts98ExitRoute.appliedAt = time.Now()
+			}
 			return
 		}
 	}
@@ -192,4 +266,9 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 	}
 	logf("ts98 exit-route: default route -> %s", want)
 	ts98ExitRoute.applied = want
+	if want != ts98ExitRoute.physGW {
+		ts98ExitRoute.appliedAt = time.Now()
+	} else {
+		ts98ExitRoute.appliedAt = time.Time{}
+	}
 }
