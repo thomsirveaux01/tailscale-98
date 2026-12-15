@@ -609,13 +609,15 @@ func (d *Device) addPeer(ip netip.Addr) error {
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	our := d.ourIP.As4()
 	if !d.ourIP.Is4() {
 		// Not an error worth tearing the tunnel over: it means a peer appeared
 		// before Up() finished reporting our address. The next SyncPeers will
-		// get it.
+		// get it. (The Is4 check MUST precede As4: As4 on a zero Addr panics —
+		// measured on ts98-dev 2026-12-15, a startup ARP hitting this path with
+		// ourIP still zero killed the daemon with "As4 called on IP zero value".)
 		return errNoOurIP
 	}
+	our := d.ourIP.As4()
 
 	// CANNED mode 12, not a hand-built raw ARP frame. This is the single most
 	// important line in the file: a raw INJECT_RAW ARP reply does NOT populate
@@ -674,8 +676,15 @@ func (d *Device) answerARP(target netip.Addr) {
 		return
 	}
 	d.mu.Lock()
+	// As4 only after the Is4 check — As4 on a zero Addr panics (measured
+	// 2026-12-15: the first inbound ARP before the pump had set ourIP killed
+	// the daemon at startup; "panic: As4 called on IP zero value" caught on
+	// the guest console via a foreground run).
 	haveOur := d.ourIP.Is4()
-	our := d.ourIP.As4()
+	var our [4]byte
+	if haveOur {
+		our = d.ourIP.As4()
+	}
 	_, known := d.known[tb]
 	d.mu.Unlock()
 
