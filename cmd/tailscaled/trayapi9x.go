@@ -67,9 +67,11 @@ const trayAPIAddr = "127.0.0.1:41112"
 // account manager: the default account keeps the original directory; extra
 // accounts live in numbered subdirectories of ts98AcctRoot, and the tray's
 // ACTIVE pointer file (ts98AcctRoot\ACTIVE) records which one a launch uses.
+// Both moved under the install directory on human order 2026-12-16 (the app
+// lives at C:\Program Files\TS98 now).
 const (
-	ts98DefaultStatedir = `C:\TS98\TS98DSTATE`
-	ts98AcctRoot        = `C:\TS98\TS98ACCT`
+	ts98DefaultStatedir = `C:\Program Files\TS98\TS98DSTATE`
+	ts98AcctRoot        = `C:\Program Files\TS98\TS98ACCT`
 )
 
 // ts98CurToken is this daemon's account token: "DEFAULT" for the original
@@ -405,7 +407,7 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 	// go98 (g98#91): /accounts + /logout — the GUI's Accounts tab, on the
 	// STATE-DIRECTORY account system (g98#91b, human design 2026-12-16):
 	// an "account" IS a tailscaled state directory — the default is
-	// C:\TS98\TS98DSTATE, extra ones are C:\TS98\TS98ACCT\01, 02, ... Each
+	// the install dir's TS98DSTATE, extra ones are TS98ACCT\01, 02, ... Each
 	// directory holds that account's node key, prefs, and profile COMPLETELY,
 	// so switching accounts is the tray stopping this daemon and respawning it
 	// with a different --statedir — zero upstream machinery involved. (The

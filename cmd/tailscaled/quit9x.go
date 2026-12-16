@@ -25,7 +25,8 @@ package main
 // spawns it), so everything quit98 says used to be invisible — and after the
 // first field failure (ts98-se-2 and the ME node hit the "must quit" dialog
 // on reboots, human 2026-12-14) there was no way to tell whether the window
-// was ever created. Every line therefore goes to C:\TS98\TS98DQUIT.LOG as
+// was ever created. Every line therefore goes to the install Logs dir's
+// TS98DQUIT.LOG as
 // well as the console: open-write-close per line (no O_APPEND — broken on 9x,
 // rules.md §10), single writer, append-by-seek.
 
@@ -40,12 +41,13 @@ import (
 	"tailscale.com/types/logger"
 )
 
-// Every TS98 log lives in C:\TS98\Logs (g98#99, human 2026-12-16).
-const ts98QuitLogPath = `C:\TS98\Logs\TS98DQUIT.LOG`
+// Every TS98 log lives in the install directory's Logs subfolder (g98#99;
+// the app moved to C:\Program Files\TS98 on human order 2026-12-16).
+const ts98QuitLogPath = `C:\Program Files\TS98\Logs\TS98DQUIT.LOG`
 
 func ts98QuitNote(logf logger.Logf, line string) {
 	logf("%s", line)
-	os.MkdirAll(`C:\TS98\Logs`, 0o777) // harmless if it exists
+	os.MkdirAll(ts98LogDir, 0o777) // harmless if it exists
 	f, err := os.OpenFile(ts98QuitLogPath, os.O_WRONLY|os.O_CREATE, 0o644)
 	if err != nil {
 		return

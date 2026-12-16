@@ -14,7 +14,7 @@ package main
 // the receive directory's breadcrumbs instead.
 //
 // The fix tees everything the standard log package emits into
-// C:\TS98\TS98D.LOG through uplog (the CLI's proven writer: open/seek/write/
+// the install Logs dir's TS98D.LOG through uplog (the CLI's proven writer: open/seek/write/
 // close per line, CRLF, in-place size cap, host-readable at all times because
 // nobody holds the file). The console half is untouched, so a manual console
 // run still shows everything it always did.
@@ -42,11 +42,12 @@ import (
 )
 
 // ts98LogFile is where the daemon's persistent log lives. Every TS98 log goes
-// in C:\TS98\Logs (g98#99, human 2026-12-16), next to the app's own log and
-// the quit log.
+// in the install directory's Logs subfolder (g98#99; the app moved to
+// C:\Program Files\TS98 on human order 2026-12-16), next to the app's own
+// log and the quit log.
 const (
-	ts98LogDir  = `C:\TS98\Logs`
-	ts98LogFile = `C:\TS98\Logs\TS98D.LOG`
+	ts98LogDir  = `C:\Program Files\TS98\Logs`
+	ts98LogFile = `C:\Program Files\TS98\Logs\TS98D.LOG`
 )
 
 // teeWriter sends each log record to the original sink AND, minus its trailing
