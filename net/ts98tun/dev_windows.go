@@ -35,7 +35,7 @@ const (
 	openExisting = 3
 )
 
-// DefaultBuildTag is the driver this client was written against — 'TSH7'.
+// DefaultBuildTag is the driver this client was written against — 'TSH8'.
 // Refusing to run against a different tag is deliberate: the probe that read a
 // stale tag lost a whole guest cycle to a false "INVALID" (docs/20 §10.17), and
 // the same trap is one flag away here.
@@ -52,7 +52,7 @@ const (
 // so a guest can PROVE which .sys it is running: TSH6 was the first build to
 // crash the machine at boot, and "is the fixed driver actually loaded?" must be
 // answerable from the log rather than inferred from a file timestamp.
-const DefaultBuildTag = 0x54534837
+const DefaultBuildTag = 0x54534838
 
 // DefaultMTU is the tunnel MTU reported to tsnet, and the same number the
 // driver advertises as TS98_MTU (ts98-driver/ts98min.c). g98#43 made the two
