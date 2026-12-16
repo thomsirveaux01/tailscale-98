@@ -37,10 +37,12 @@ package main
 // must not die because a status port is taken.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"sort"
 	"strings"
@@ -307,6 +309,62 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
+	})
+
+	// go98 (g98#87): /ping?ip=x.x.x.x — the GUI's Ping button. Backed by
+	// LocalBackend.Ping(PingPeerAPI), the same machinery as the macOS app's
+	// "Ping device": one authenticated HEAD round trip to the peer's peerapi.
+	// Raw ICMP from the guest cannot work — the tailnet stack is gvisor
+	// netstack, which does not process echo for raw sockets (measured on
+	// ts98-dev 2026-12-15: 0 of 4 even to a node that answers pings from
+	// everywhere else, and 0 of 4 to our own IP). Synchronous by design: the
+	// caller (the GUI) runs this on its own thread.
+	mux.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {
+		ipStr := r.URL.Query().Get("ip")
+		addr, err := netip.ParseAddr(ipStr)
+		if err != nil {
+			http.Error(w, "bad ip", http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		logf("ts98 ping: %s", ipStr)
+		/* go98 (g98#87): lb.Ping must NOT be trusted to honor ctx — a ping to
+		 * this node's OWN IP dials its own peerapi over the netstack tun path,
+		 * and that dial can block past the deadline (guest-measured 2026-12-15:
+		 * a self-ping never returned, while a ping to a live peer answered in
+		 * ~3 s). Run it on a goroutine and answer on ctx expiry ourselves, so
+		 * the GUI always gets a response inside the 8 s window. */
+		type pingRes struct {
+			pr  *ipnstate.PingResult
+			err error
+		}
+		res := make(chan pingRes, 1)
+		go func() {
+			pr2, err2 := lb.Ping(ctx, addr, tailcfg.PingPeerAPI, 0)
+			res <- pingRes{pr2, err2}
+		}()
+		var pr *ipnstate.PingResult
+		select {
+		case out := <-res:
+			pr, err = out.pr, out.err
+		case <-ctx.Done():
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]any{"err": "ping timed out"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil {
+			json.NewEncoder(w).Encode(map[string]any{"err": err.Error()})
+			return
+		}
+		respBody := map[string]any{
+			"latencyMs": int(pr.LatencySeconds * 1000 + 0.5),
+			"node":      pr.NodeName,
+			"err":       pr.Err,
+		}
+		logf("ts98 ping reply: %+v", respBody)
+		json.NewEncoder(w).Encode(respBody)
 	})
 
 	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
