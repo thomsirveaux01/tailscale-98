@@ -288,8 +288,11 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 				return
 			}
 			if in.RecvFiles != nil {
-				taildrop.SetRecvAllowed9x(*in.RecvFiles)
-				logf("ts98 settings: recvFiles=%t", *in.RecvFiles)
+				if !taildrop.SetRecvAllowed9x(*in.RecvFiles) {
+					http.Error(w, "settings key not writable", http.StatusInternalServerError)
+					return
+				}
+				logf("ts98 settings: recvFiles=%t (persisted)", *in.RecvFiles)
 			}
 			if in.TaildropDir != nil && *in.TaildropDir != "" {
 				if taildrop.SetRecvDir9x(*in.TaildropDir) {

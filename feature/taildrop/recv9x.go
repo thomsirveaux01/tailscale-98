@@ -88,8 +88,9 @@ func ts98GetRegStr9x(name string) string {
 	n, _ := syscall.BytePtrFromString(name)
 	var buf [512]byte
 	lr := uint32(len(buf))
+	// RegQueryValueExA(hKey, lpValueName, lpReserved, lpType, lpData, lpcbData)
 	res, _, _ := syscall.SyscallN(procRegQueryValueExA9x.Addr(), h,
-		0, uintptr(unsafe.Pointer(n)), 0,
+		uintptr(unsafe.Pointer(n)), 0, 0,
 		uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&lr)))
 	if res != 0 {
 		return ""
@@ -116,8 +117,9 @@ func ts98SetRegStr9x(name, val string) bool {
 	defer ts98CloseKey9x(h)
 	n, _ := syscall.BytePtrFromString(name)
 	v := append([]byte(val), 0)
+	// RegSetValueExA(hKey, lpValueName, Reserved, dwType, lpData, cbData)
 	res, _, _ := syscall.SyscallN(procRegSetValueExA9x.Addr(), h,
-		0, uintptr(unsafe.Pointer(n)), regSz9x,
+		uintptr(unsafe.Pointer(n)), 0, regSz9x,
 		uintptr(unsafe.Pointer(&v[0])), uintptr(len(v)))
 	return res == 0
 }
@@ -129,14 +131,16 @@ func init() {
 // RecvAllowed9x reports whether this node may receive Taildrop files.
 func RecvAllowed9x() bool { return recvAllowed9x.Load() }
 
-// SetRecvAllowed9x flips the runtime switch and persists it.
-func SetRecvAllowed9x(on bool) {
+// SetRecvAllowed9x flips the runtime switch and persists it; the bool
+// reports whether the persist succeeded (guest-measured 2026-12-16: a
+// silently-failed persist looks identical to success until the next restart).
+func SetRecvAllowed9x(on bool) bool {
 	recvAllowed9x.Store(on)
 	v := "0"
 	if on {
 		v = "1"
 	}
-	ts98SetRegStr9x(settingsValRecv, v)
+	return ts98SetRegStr9x(settingsValRecv, v)
 }
 
 // RecvDir9x is the effective receive folder: the user's choice, or the

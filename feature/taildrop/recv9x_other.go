@@ -13,7 +13,7 @@ package taildrop
 func RecvAllowed9x() bool { return true }
 
 // SetRecvAllowed9x is a no-op off-Windows.
-func SetRecvAllowed9x(bool) {}
+func SetRecvAllowed9x(bool) bool { return true }
 
 // RecvDir9x is empty off-Windows: no direct file root is imposed.
 func RecvDir9x() string { return "" }
