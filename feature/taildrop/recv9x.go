@@ -63,8 +63,10 @@ const (
 func ts98OpenSettings9x() (uintptr, bool) {
 	path, _ := syscall.BytePtrFromString(ts98SettingsKey9x)
 	var h uintptr
+	// nine arguments, matching t98setup's proven writeRunKey call:
+	// hKey, subKey, reserved, class, options, desired, SECURITY, phkResult, disposition
 	res, _, _ := syscall.SyscallN(procRegCreateKeyExA9x.Addr(), hklmRoot9x,
-		uintptr(unsafe.Pointer(path)), 0, 0, 0, keyWrite9x,
+		uintptr(unsafe.Pointer(path)), 0, 0, 0, keyWrite9x, 0,
 		uintptr(unsafe.Pointer(&h)), 0)
 	if res != 0 {
 		return 0, false
