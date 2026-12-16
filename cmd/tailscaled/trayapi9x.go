@@ -164,6 +164,21 @@ func ts98TrayWant(lb *ipnlocal.LocalBackend, on bool) error {
 	return err
 }
 
+// ts98AnotherDaemon is the daemon's single-instance guard. The tray has its
+// own mutex, but nothing stopped a SECOND TS98.EXE (a stale launch script, a
+// manual run) from starting beside the first and fighting over TS98D.LOG —
+// the sharing-violation (#32) era of blinded logs. Port 41112 is ours: if it
+// answers, a daemon already owns it, so exit before opening tun or touching
+// anything else. A 1 s dial timeout keeps a dead port from delaying startup.
+func ts98AnotherDaemon() bool {
+	c, err := net.DialTimeout("tcp", trayAPIAddr, time.Second)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
 // ts98TrayAPI serves the tray endpoint forever. Called as a goroutine from
 // the --tun=ts98 path; a listen failure is logged and returned, not fatal.
 func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {

@@ -14,3 +14,6 @@ import (
 )
 
 func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {}
+
+// No tray API, no port to guard: never a second-daemon case off-9x.
+func ts98AnotherDaemon() bool { return false }

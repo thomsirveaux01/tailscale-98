@@ -274,6 +274,14 @@ store state on filesystem.`)
 		}
 	}
 
+	// go98-patch: single-instance guard — if a ts98 daemon already answers on
+	// the tray-API port, this second copy exits before touching tun, prefs, or
+	// the log file (see ts98AnotherDaemon in trayapi9x.go).
+	if args.tunname == "ts98" && ts98AnotherDaemon() {
+		log.Printf("ts98d: another ts98 daemon already owns %s — exiting", trayAPIAddr)
+		os.Exit(0)
+	}
+
 	if f, ok := feature.HookLogSink.GetOk(); ok {
 		f() // redirects the default logger (e.g. to syslog) if requested by flags
 	}
