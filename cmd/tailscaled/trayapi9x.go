@@ -38,12 +38,14 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -60,6 +62,79 @@ import (
 // trayAPIAddr is the tsnet-era address, kept so the tray needed no change to
 // its endpoint. 9x's real LocalAPI is on 41200, so nothing collides.
 const trayAPIAddr = "127.0.0.1:41112"
+
+// The state-directory account layout (g98#91b), shared with the tray's
+// account manager: the default account keeps the original directory; extra
+// accounts live in numbered subdirectories of ts98AcctRoot, and the tray's
+// ACTIVE pointer file (ts98AcctRoot\ACTIVE) records which one a launch uses.
+const (
+	ts98DefaultStatedir = `C:\TS98\TS98DSTATE`
+	ts98AcctRoot        = `C:\TS98\TS98ACCT`
+)
+
+// ts98CurToken is this daemon's account token: "DEFAULT" for the original
+// state directory, otherwise the directory's base name ("01", "02", ...).
+func ts98CurToken() string {
+	d := args.statedir
+	if d == "" {
+		d = filepath.Dir(statePathOrDefault())
+	}
+	d = filepath.Clean(d)
+	if strings.EqualFold(d, filepath.Clean(ts98DefaultStatedir)) {
+		return "DEFAULT"
+	}
+	return filepath.Base(d)
+}
+
+// ts98AcctIdentity reads one account directory's tailscaled.state and pulls
+// out the display name, login email, and MagicDNS tailnet label. Anything
+// missing (fresh directory, no state yet, unparsable) answers "-".
+func ts98AcctIdentity(dir string) (display, email, tailnet string) {
+	display, email, tailnet = "-", "-", "-"
+	bs, err := os.ReadFile(filepath.Join(dir, "tailscaled.state"))
+	if err != nil || len(bs) == 0 {
+		return
+	}
+	var outer map[string]string
+	if json.Unmarshal(bs, &outer) != nil {
+		return
+	}
+	raw, err := base64.StdEncoding.DecodeString(outer["_profiles"])
+	if err != nil {
+		return
+	}
+	var profs map[string]struct {
+		UserProfile struct {
+			LoginName   string
+			DisplayName string
+		}
+		NetworkProfile struct {
+			MagicDNSName string
+			DomainName   string
+		}
+	}
+	if json.Unmarshal(raw, &profs) != nil {
+		return
+	}
+	for _, p := range profs {
+		if p.UserProfile.LoginName == "" && p.UserProfile.DisplayName == "" {
+			continue
+		}
+		display = p.UserProfile.DisplayName
+		if display == "" {
+			display = p.UserProfile.LoginName
+		}
+		email = p.UserProfile.LoginName
+		// MagicDNSName is the friendlier label; a personal tailnet's
+			// DomainName IS the account email (measured 2026-12-16).
+		tailnet = p.NetworkProfile.MagicDNSName
+		if tailnet == "" {
+			tailnet = p.NetworkProfile.DomainName
+		}
+		break
+	}
+	return
+}
 
 // trayPeer and trayStatus mirror ts98/internal/tsapi exactly — field names,
 // field ORDER, and which fields omit when empty. The tray scans for "self",
@@ -327,75 +402,66 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		}
 	})
 
-	// go98 (g98#91): /accounts — the GUI's Accounts tab. The upstream machinery
-	// the multi-account GUIs are built on, read straight off LocalBackend:
-	//   GET  /accounts           line protocol (like /nodes: the C GUI parses
-	//                            it with strtok, not a JSON scanner):
-	//                              state <BackendState> <haveNodeKey>
-	//                              acct  <id> <display> <email> <tailnet> <cur|-> <name>
-	//   POST /switchaccount?id=  lb.SwitchProfile — the backend restarts on the
-	//                            target profile internally (resetForProfileChange).
-	//   POST /logout             lb.Logout for the CURRENT profile; the node then
-	//                            sits in NeedsLogin and re-auths via the setup flow.
-	// "Adding" an account is deliberately NOT here yet: completing a login with a
-	// different identity overwrites the current profile in stock tailscaled (the
-	// upstream TODO at corp#28014 says so); a proper Add-Account needs a small
-	// fork patch first.
+	// go98 (g98#91): /accounts + /logout — the GUI's Accounts tab, on the
+	// STATE-DIRECTORY account system (g98#91b, human design 2026-12-16):
+	// an "account" IS a tailscaled state directory — the default is
+	// C:\TS98\TS98DSTATE, extra ones are C:\TS98\TS98ACCT\01, 02, ... Each
+	// directory holds that account's node key, prefs, and profile COMPLETELY,
+	// so switching accounts is the tray stopping this daemon and respawning it
+	// with a different --statedir — zero upstream machinery involved. (The
+	// first cut of this endpoint used upstream ListProfiles/SwitchProfile;
+	// the folder design was chosen because it never touches upstream APIs
+	// that could shift at rebase, and isolates accounts completely.)
+	//
+	//   GET  /accounts         the daemon's OWN account: identity + state.
+	//   GET  /accounts?id=NN  one other account directory's identity.
+	//     Both answer one state line plus one acct line:
+	//       state <BackendState> <haveNodeKey> <curToken>
+	//       acct  <token> <display> <email> <tailnet> <name>
+	//     The TRAY enumerates the account directories (its FindFirstFileA is
+	//     native Win32 and works on 98; the Go fork's directory open fails
+	//     with #5 — measured 2026-12-16, which is why the daemon answers per
+	//     token instead of listing the root itself). Identity comes from the
+	//     directory's own tailscaled.state (outer JSON map -> "_profiles" ->
+	//     base64 -> profile JSON); not-yet-signed-in accounts answer dashes.
+	//   POST /logout     lb.Logout for the running account; the node then sits
+	//                    in NeedsLogin and re-auths. Deleting an account's
+	//                    folder is the guaranteed key wipe.
 	mux.HandleFunc("/accounts", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		var b strings.Builder
+		id := r.URL.Query().Get("id")
+		if id == "" {
+			id = ts98CurToken()
+		} else if id != "DEFAULT" {
+			ok := len(id) >= 1 && len(id) <= 3
+			for i := 0; ok && i < len(id); i++ {
+				if strings.IndexByte("0123456789", id[i]) < 0 {
+					ok = false
+				}
+			}
+			if !ok {
+				http.Error(w, "bad id", http.StatusBadRequest)
+				return
+			}
+		}
+		dir := ts98DefaultStatedir
+		if id != "DEFAULT" {
+			dir = ts98AcctRoot + "\\" + id
+		}
+		disp, email, tailnet := ts98AcctIdentity(dir)
 		state, haveKey := "NoState", false
 		if st := lb.Status(); st != nil {
 			state, haveKey = st.BackendState, st.HaveNodeKey
 		}
-		fmt.Fprintf(&b, "state\t%s\t%t\n", state, haveKey)
-		cur := lb.CurrentProfile()
-		for _, lp := range lb.ListProfiles() {
-			up := lp.UserProfile()
-			disp := up.DisplayName()
-			if disp == "" {
-				disp = up.LoginName()
-			}
-			curMark := "-"
-			if lp.ID() == cur.ID() {
-				curMark = "+"
-			}
-			name := lp.Name()
-			if name == "" {
-				name = up.LoginName()
-			}
-			// MagicDNSName ("ringtail-godzilla.ts.net"-style) is the friendlier
-			// tailnet label; a personal tailnet's DomainName IS the account
-			// email, which would just duplicate the email column (measured
-			// 2026-12-16 via t98api get /accounts).
-			np := lp.NetworkProfile()
-			tailnet := np.MagicDNSName
-			if tailnet == "" {
-				tailnet = np.DomainName
-			}
-			fmt.Fprintf(&b, "acct\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				lp.ID(), disp, up.LoginName(), tailnet, curMark, name)
-		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "state\t%s\t%t\t%s\n", state, haveKey, ts98CurToken())
+		fmt.Fprintf(&b, "acct\t%s\t%s\t%s\t%s\t%s\n",
+			id, disp, email, tailnet, email)
 		w.Header().Set("Content-Type", "text/plain")
 		w.Write([]byte(b.String()))
-	})
-
-	mux.HandleFunc("/switchaccount", func(w http.ResponseWriter, r *http.Request) {
-		id := r.URL.Query().Get("id")
-		if id == "" {
-			http.Error(w, "missing id", http.StatusBadRequest)
-			return
-		}
-		if err := lb.SwitchProfile(ipn.ProfileID(id)); err != nil {
-			logf("ts98 accounts: switch to %s failed: %v", id, err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		logf("ts98 accounts: switched to profile %s", id)
-		w.Write([]byte("switched"))
 	})
 
 	mux.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
