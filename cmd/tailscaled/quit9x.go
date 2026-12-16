@@ -40,10 +40,12 @@ import (
 	"tailscale.com/types/logger"
 )
 
-const ts98QuitLogPath = `C:\TS98\TS98DQUIT.LOG`
+// Every TS98 log lives in C:\TS98\Logs (g98#99, human 2026-12-16).
+const ts98QuitLogPath = `C:\TS98\Logs\TS98DQUIT.LOG`
 
 func ts98QuitNote(logf logger.Logf, line string) {
 	logf("%s", line)
+	os.MkdirAll(`C:\TS98\Logs`, 0o777) // harmless if it exists
 	f, err := os.OpenFile(ts98QuitLogPath, os.O_WRONLY|os.O_CREATE, 0o644)
 	if err != nil {
 		return

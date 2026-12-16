@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -40,9 +41,13 @@ import (
 	"tailscale.com/internal/uplog"
 )
 
-// ts98LogFile is where the daemon's persistent log lives, next to the other
-// C:\TS98 diagnostics (TS98DQUIT.LOG, TS98TRAY.LOG).
-const ts98LogFile = `C:\TS98\TS98D.LOG`
+// ts98LogFile is where the daemon's persistent log lives. Every TS98 log goes
+// in C:\TS98\Logs (g98#99, human 2026-12-16), next to the app's own log and
+// the quit log.
+const (
+	ts98LogDir  = `C:\TS98\Logs`
+	ts98LogFile = `C:\TS98\Logs\TS98D.LOG`
+)
 
 // teeWriter sends each log record to the original sink AND, minus its trailing
 // newline, to the file. The log package makes one Write call per record, so
@@ -91,6 +96,7 @@ func ts98LogFileTee() {
 	}
 	fresh := uplog.Dest() == ""
 	if fresh {
+		os.MkdirAll(ts98LogDir, 0o777) // harmless if it exists
 		if err := uplog.SetDest(ts98LogFile); err != nil {
 			log.Printf("ts98d: logfile disabled (%v)", err)
 			return
