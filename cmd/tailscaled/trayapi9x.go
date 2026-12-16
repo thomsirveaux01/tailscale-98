@@ -50,6 +50,7 @@ import (
 
 	"tailscale.com/feature/taildrop"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnauth"
 	"tailscale.com/ipn/ipnlocal"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
@@ -324,6 +325,87 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
+	})
+
+	// go98 (g98#91): /accounts — the GUI's Accounts tab. The upstream machinery
+	// the multi-account GUIs are built on, read straight off LocalBackend:
+	//   GET  /accounts           line protocol (like /nodes: the C GUI parses
+	//                            it with strtok, not a JSON scanner):
+	//                              state <BackendState> <haveNodeKey>
+	//                              acct  <id> <display> <email> <tailnet> <cur|-> <name>
+	//   POST /switchaccount?id=  lb.SwitchProfile — the backend restarts on the
+	//                            target profile internally (resetForProfileChange).
+	//   POST /logout             lb.Logout for the CURRENT profile; the node then
+	//                            sits in NeedsLogin and re-auths via the setup flow.
+	// "Adding" an account is deliberately NOT here yet: completing a login with a
+	// different identity overwrites the current profile in stock tailscaled (the
+	// upstream TODO at corp#28014 says so); a proper Add-Account needs a small
+	// fork patch first.
+	mux.HandleFunc("/accounts", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var b strings.Builder
+		state, haveKey := "NoState", false
+		if st := lb.Status(); st != nil {
+			state, haveKey = st.BackendState, st.HaveNodeKey
+		}
+		fmt.Fprintf(&b, "state\t%s\t%t\n", state, haveKey)
+		cur := lb.CurrentProfile()
+		for _, lp := range lb.ListProfiles() {
+			up := lp.UserProfile()
+			disp := up.DisplayName()
+			if disp == "" {
+				disp = up.LoginName()
+			}
+			curMark := "-"
+			if lp.ID() == cur.ID() {
+				curMark = "+"
+			}
+			name := lp.Name()
+			if name == "" {
+				name = up.LoginName()
+			}
+			// MagicDNSName ("ringtail-godzilla.ts.net"-style) is the friendlier
+			// tailnet label; a personal tailnet's DomainName IS the account
+			// email, which would just duplicate the email column (measured
+			// 2026-12-16 via t98api get /accounts).
+			np := lp.NetworkProfile()
+			tailnet := np.MagicDNSName
+			if tailnet == "" {
+				tailnet = np.DomainName
+			}
+			fmt.Fprintf(&b, "acct\t%s\t%s\t%s\t%s\t%s\t%s\n",
+				lp.ID(), disp, up.LoginName(), tailnet, curMark, name)
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		w.Write([]byte(b.String()))
+	})
+
+	mux.HandleFunc("/switchaccount", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		if id == "" {
+			http.Error(w, "missing id", http.StatusBadRequest)
+			return
+		}
+		if err := lb.SwitchProfile(ipn.ProfileID(id)); err != nil {
+			logf("ts98 accounts: switch to %s failed: %v", id, err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		logf("ts98 accounts: switched to profile %s", id)
+		w.Write([]byte("switched"))
+	})
+
+	mux.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
+		if err := lb.Logout(context.Background(), ipnauth.Self); err != nil {
+			logf("ts98 accounts: logout failed: %v", err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		logf("ts98 accounts: logged out")
+		w.Write([]byte("logged out"))
 	})
 
 	// go98 (g98#87): /ping?ip=x.x.x.x — the GUI's Ping button. Backed by
