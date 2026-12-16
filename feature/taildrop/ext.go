@@ -59,6 +59,14 @@ func newExtension(logf logger.Logf, b ipnext.SafeBackend) (ipnext.Extension, err
 		logf:       logger.WithPrefix(logf, "taildrop: "),
 	}
 	e.setPlatformDefaultDirectFileRoot()
+	// go98 (g98#84): the TS98 Settings Taildrop folder becomes the direct
+	// file root when no platform default claimed one, so received files land
+	// in a folder the user can see instead of the state-dir staging area.
+	if e.directFileRoot == "" {
+		if d := RecvDir9x(); d != "" {
+			e.directFileRoot = d
+		}
+	}
 	return e, nil
 }
 

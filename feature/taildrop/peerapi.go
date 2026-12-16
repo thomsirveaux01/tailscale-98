@@ -74,6 +74,13 @@ func handlePeerPutWithBackend(h ipnlocal.PeerAPIHandler, ext extensionForPut, w 
 		http.Error(w, ErrNoTaildrop.Error(), http.StatusForbidden)
 		return
 	}
+	// go98 (g98#84): the local receive switch (TS98 Settings) gates inbound
+	// sends independently of the control plane's capability.
+	if !RecvAllowed9x() {
+		h.Logf("taildrop: put REJECTED 403 recv-disabled from %v path=%q", h.Peer().ComputedName, r.URL.EscapedPath())
+		http.Error(w, "this node has Taildrop receiving disabled in its TS98 settings", http.StatusForbidden)
+		return
+	}
 	rawPath := r.URL.EscapedPath()
 	prefix, ok := strings.CutPrefix(rawPath, "/v0/put/")
 	if !ok {

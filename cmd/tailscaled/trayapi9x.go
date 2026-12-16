@@ -46,6 +46,7 @@ import (
 	"strings"
 	"time"
 
+	"tailscale.com/feature/taildrop"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnlocal"
 	"tailscale.com/ipn/ipnstate"
@@ -139,6 +140,16 @@ func trayStatusOf(lb *ipnlocal.LocalBackend, started time.Time) trayStatus {
 		return strings.ToLower(s.Peers[i].HostName) < strings.ToLower(s.Peers[j].HostName)
 	})
 	return s
+}
+
+// traySettings is the /settings wire shape (g98#84).
+type traySettings struct {
+	RecvFiles   bool   `json:"recvFiles"`
+	TaildropDir string `json:"taildropDir"`
+}
+
+func traySettingsOf() traySettings {
+	return traySettings{RecvFiles: taildrop.RecvAllowed9x(), TaildropDir: taildrop.RecvDir9x()}
 }
 
 // ts98TrayWant sets WantRunning, the daemon-side equivalent of
@@ -256,6 +267,43 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 			return
 		}
 		w.Write([]byte("exitnode ok"))
+	})
+
+	// go98 (g98#84): /settings — the app's Settings tab. GET returns the
+	// effective settings; PUT (JSON, any subset of fields) persists and applies
+	// them. The receive switch takes effect immediately; the folder applies at
+	// the next node start (SetDirectFileRoot is a start-time knob upstream).
+	mux.HandleFunc("/settings", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "GET":
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(traySettingsOf())
+		case "PUT":
+			var in struct {
+				RecvFiles   *bool   `json:"recvFiles"`
+				TaildropDir *string `json:"taildropDir"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if in.RecvFiles != nil {
+				taildrop.SetRecvAllowed9x(*in.RecvFiles)
+				logf("ts98 settings: recvFiles=%t", *in.RecvFiles)
+			}
+			if in.TaildropDir != nil && *in.TaildropDir != "" {
+				if taildrop.SetRecvDir9x(*in.TaildropDir) {
+					logf("ts98 settings: taildropDir=%q (applies at next node start)", *in.TaildropDir)
+				} else {
+					http.Error(w, "settings key not writable", http.StatusInternalServerError)
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(traySettingsOf())
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
 	})
 
 	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
