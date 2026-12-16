@@ -33,8 +33,12 @@ package main
 // NetTrans DefaultGateway — so it survives our runtime edits and is the
 // preferred source. Fallback: the "Active Routes:" default, but ONLY while it
 // does not point at our own IP (a daemon restart with a swapped route still
-// in place would otherwise record our IP as the physical gateway). If
-// neither is found the pump stays inert and logs once.
+// in place would otherwise record our IP as the physical gateway). Two further
+// fallbacks cover the stale-swap restart (measured 2026-12-16): the most-used
+// non-tunnel next hop in the active table — the carve-out signature a swap
+// leaves behind when its /32s outlive the daemon — then any non-tunnel
+// "Default Gateway" value in `ipconfig /all`. If none is found the pump stays
+// inert and logs once.
 //
 // DNS under the swap, measured 2026-12-15 (ts98-dev): name resolution keeps
 // working while the tunnel owns the default route, because the SLiRP resolver
@@ -151,16 +155,17 @@ func routePrintGws() (persistent, active netip.Addr, err error) {
 	return persistent, active, nil
 }
 
-// ipconfigGateway runs `ipconfig /all` and returns the first non-empty
-// "Default Gateway" value. This is the last-resort physical-gateway source,
-// used when the route table itself points at our own tailnet IP: a daemon
-// restart while a previous (looping) swap is still in place would otherwise
-// deadlock — the active-default capture rejects its own IP and finds nothing
-// else (measured 2026-12-15: the node could never come back). 98's
-// ipconfig prints one "Default Gateway" line per adapter with a value only
-// where the NetTrans DefaultGateway is set; the ts98 adapter has none, so
-// the first value is the physical one. Known caveat: multi-adapter lineups
-// are the parked netconf-identity problem (to-do X2) — same class, not worse.
+// ipconfigGateway runs `ipconfig /all` and returns the first "Default
+// Gateway" value that is not inside the tunnel range. This is a last-resort
+// physical-gateway source, used when the route table itself points at our own
+// tailnet IP. 98's ipconfig prints one "Default Gateway" line per adapter
+// with a value only where the NetTrans DefaultGateway is set — and our own
+// adapter can carry our tailnet IP there (measured 2026-12-16 on ts98-dev:
+// the ts98 adapter listed 100.111.213.41 as its gateway, so first-non-empty
+// is NOT necessarily physical), which is why the tunnel-range check happens
+// per-line here rather than once on the result. Known caveat: multi-adapter
+// lineups are the parked netconf-identity problem (to-do X2) — same class,
+// not worse.
 func ipconfigGateway() (netip.Addr, error) {
 	// The exit status is deliberately ignored: 9x tools return nonzero for
 	// reasons that do not invalidate the output (measured 2026-12-15: the
@@ -175,12 +180,63 @@ func ipconfigGateway() (netip.Addr, error) {
 		rest := strings.TrimSpace(line[i+len("Default Gateway"):])
 		rest = strings.TrimLeft(rest, ".: ")
 		for _, f := range strings.Fields(rest) {
-			if gw, perr := netip.ParseAddr(f); perr == nil && gw.Is4() && !gw.IsUnspecified() {
+			if gw, perr := netip.ParseAddr(f); perr == nil && gw.Is4() &&
+				!gw.IsUnspecified() && !isTailnetIP(gw) {
 				return gw, nil
 			}
 		}
 	}
-	return netip.Addr{}, fmt.Errorf("no Default Gateway value in ipconfig /all")
+	return netip.Addr{}, fmt.Errorf("no physical Default Gateway value in ipconfig /all")
+}
+
+// routeScanGW scans the active table for the most-used next hop that could be
+// the physical gateway: not the tunnel range, not loopback/unspecified, and
+// not an on-link row (98 prints on-link routes with Gateway == Interface).
+// This is the stale-swap signature: a restart onto a swapped default still
+// carries the swap's carve-outs — /32s pinned to the physical gateway — and
+// they name it even when the default itself points at the tunnel (measured
+// 2026-12-16: on ts98-dev the ~30 infrastructure /32s via 10.0.2.2 were the
+// only visible source of the physical gateway; ipconfig showed none).
+func routeScanGW() netip.Addr {
+	out, err := ts98Exec("route.exe", "print").Output()
+	if err != nil {
+		return netip.Addr{}
+	}
+	counts := map[string]int{}
+	inActive := false
+	for _, line := range strings.Split(string(out), "\n") {
+		switch {
+		case strings.Contains(line, "Persistent Routes:"):
+			inActive = false
+			continue
+		case strings.Contains(line, "Active Routes:"):
+			inActive = true
+			continue
+		}
+		if !inActive {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) < 4 {
+			continue
+		}
+		gw, gerr := netip.ParseAddr(f[2])
+		if gerr != nil || !gw.Is4() || gw.IsUnspecified() || gw.IsLoopback() ||
+			isTailnetIP(gw) || f[2] == f[3] {
+			continue
+		}
+		counts[f[2]]++
+	}
+	best, bestN := netip.Addr{}, 0
+	for s, n := range counts {
+		if n <= bestN {
+			continue
+		}
+		if a, perr := netip.ParseAddr(s); perr == nil {
+			best, bestN = a, n
+		}
+	}
+	return best
 }
 
 // isTailnetIP: 100.64.0.0/10 is the carrier-grade NAT range Tailscale draws
@@ -260,20 +316,32 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 			}
 		}
 		if !gw.IsValid() {
-			if g, err := ipconfigGateway(); err == nil && g.IsValid() && !isTailnetIP(g) {
-				gw, src = g, "ipconfig /all"
-			} else {
-				if !ts98ExitRoute.inert {
-					ts98ExitRoute.inert = true
-					logf("ts98 exit-route: no physical gateway discoverable (default=%v, ipconfig: %v) — retrying", a, err)
-				}
-				return
+			if g := routeScanGW(); g.IsValid() {
+				gw, src = g, "route scan"
 			}
+		}
+		if !gw.IsValid() {
+			if g, err := ipconfigGateway(); err == nil && g.IsValid() {
+				gw, src = g, "ipconfig /all"
+			}
+		}
+		if !gw.IsValid() {
+			if !ts98ExitRoute.inert {
+				ts98ExitRoute.inert = true
+				logf("ts98 exit-route: no physical gateway discoverable (default=%v) — retrying", a)
+			}
+			return
 		}
 		ts98ExitRoute.physGW = gw
 		ts98ExitRoute.havePhys = true
 		ts98ExitRoute.inert = false
 		logf("ts98 exit-route: physical gateway captured: %s (from %s)", gw, src)
+		if src == "route scan" {
+			// The scan means we restarted onto a live stale swap: adopt the
+			// orphaned carve-outs so the first non-swapping tick clears them
+			// (and a later swap re-adopts instead of duplicating).
+			ts98ExitRoute.carved = routeHosts(gw)
+		}
 		return
 	}
 
