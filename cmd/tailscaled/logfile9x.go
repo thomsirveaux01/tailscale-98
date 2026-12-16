@@ -89,12 +89,19 @@ func ts98LogFileTee() {
 			return
 		}
 	}
-	if uplog.Dest() == "" {
+	fresh := uplog.Dest() == ""
+	if fresh {
 		if err := uplog.SetDest(ts98LogFile); err != nil {
 			log.Printf("ts98d: logfile disabled (%v)", err)
 			return
 		}
 	}
 	log.SetOutput(teeWriter{orig: log.Writer()})
-	log.Printf("ts98d: logfile %s open", ts98LogFile)
+	// Distinct lines per install: the file used to show "logfile open" twice
+	// for one boot, which read like a log-tee bug in the field.
+	if fresh {
+		log.Printf("ts98d: logfile %s open", ts98LogFile)
+	} else {
+		log.Printf("ts98d: logfile tee re-attached after logpolicy setup")
+	}
 }

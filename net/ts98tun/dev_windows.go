@@ -542,9 +542,15 @@ func (d *Device) SetOurIPv4(ip netip.Addr) {
 		return
 	}
 	d.mu.Lock()
+	changed := d.ourIP != ip
 	d.ourIP = ip
 	d.mu.Unlock()
-	d.cfg.Logf("ts98tun: our tailnet IPv4 %s (ARP replies now possible)", ip)
+	// Only on change: the pump re-sends the same address every 5 s, and an
+	// unconditional line here buried every other diagnostic in TS98D.LOG
+	// (measured 2026-12-15: one line per tick for the daemon's whole life).
+	if changed {
+		d.cfg.Logf("ts98tun: our tailnet IPv4 %s (ARP replies now possible)", ip)
+	}
 }
 
 // SyncPeers makes sure the stack has an ARP entry for every peer, injecting a
