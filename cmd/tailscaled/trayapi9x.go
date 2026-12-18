@@ -48,6 +48,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"tailscale.com/feature/taildrop"
@@ -56,6 +57,7 @@ import (
 	"tailscale.com/ipn/ipnlocal"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
 	"tailscale.com/types/logger"
 )
 
@@ -172,6 +174,59 @@ type trayStatus struct {
 // trayPeerOf is cmd/ts98's peerOf: TailscaleIPs, NOT Addrs (Addrs are
 // endpoint AddrPorts — reading them as IPs produced a wrong answer once,
 // docs/17 §8).
+// ts98ExitSelStable (g98#106 follow-up): the selected-exit answer, kept
+// steady for the GUI. The raw per-computation value (PeerStatus.ExitNode =
+// the peer's netmap StableID == prefs.ExitNodeID) was MEASURED flipping
+// true/false every few seconds around prefs transitions on ts98-dev
+// 2026-12-18 (app-side 5 s polls catching false,false,true; the daemon's
+// own logflaky dedupe hides the transitions), while the prefs themselves
+// (ExitNodeID/ExitNodeIP) were stable throughout both runs. The prefs are
+// the user's intent, so the answer is pinned to them:
+//
+//   - prefs cleared            -> nobody is selected
+//   - a peer naturally selected -> that peer, and it updates the latch
+//   - prefs set, none natural   -> repeat the last naturally selected peer
+//
+// Returns the selected peer's first Tailscale IP, or "".
+var (
+	ts98ExitSelMu       sync.Mutex
+	ts98ExitSelLatch    string
+	ts98ExitSelClearHits int
+)
+
+func ts98ExitSelStable(lb *ipnlocal.LocalBackend, peers []*ipnstate.PeerStatus, logf logger.Logf) string {
+	pr := lb.Prefs()
+	prefSet := pr.ExitNodeID() != "" || pr.ExitNodeIP().IsValid()
+	ts98ExitSelMu.Lock()
+	defer ts98ExitSelMu.Unlock()
+	out := ts98ExitSelLatch
+	if !prefSet {
+		/* Clear-side hysteresis: a prefs read was MEASURED dropping the exit
+		 * fields for a single poll right after a transition (ts98-dev
+		 * 2026-12-18, one es=0 answer between two converged es=1 answers).
+		 * One blip must not punch the latch; two consecutive cleared reads
+		 * mean a real clear. The GUI's own overlay already shows the clear
+		 * instantly on click, so holding the column a few seconds longer is
+		 * invisible. */
+		ts98ExitSelClearHits++
+		if ts98ExitSelClearHits < 2 {
+			return ts98ExitSelLatch
+		}
+		ts98ExitSelLatch = ""
+		out = ""
+	} else {
+		ts98ExitSelClearHits = 0
+		for _, p := range peers {
+			if p != nil && p.ExitNode && len(p.TailscaleIPs) > 0 {
+				ts98ExitSelLatch = p.TailscaleIPs[0].String()
+				out = ts98ExitSelLatch
+				break
+			}
+		}
+	}
+	return out
+}
+
 func trayPeerOf(p *ipnstate.PeerStatus) trayPeer {
 	out := trayPeer{}
 	if p == nil {
@@ -197,7 +252,7 @@ func trayPeerOf(p *ipnstate.PeerStatus) trayPeer {
 	return out
 }
 
-func trayStatusOf(lb *ipnlocal.LocalBackend, started time.Time) trayStatus {
+func trayStatusOf(lb *ipnlocal.LocalBackend, started time.Time, logf logger.Logf) trayStatus {
 	s := trayStatus{State: "Starting", UptimeSec: int64(time.Since(started).Seconds())}
 	st := lb.Status()
 	if st == nil {
@@ -216,10 +271,30 @@ func trayStatusOf(lb *ipnlocal.LocalBackend, started time.Time) trayStatus {
 	for _, p := range st.Peer {
 		s.Peers = append(s.Peers, trayPeerOf(p))
 	}
+	// pin the selected-exit flag to the stabilized answer (g98#106 follow-up)
+	selIP := ts98ExitSelStable(lb, stPeerSlice(st.Self, st.Peer), logf)
+	for i := range s.Peers {
+		s.Peers[i].ExitNode = selIP != "" && len(s.Peers[i].IPs) > 0 &&
+			s.Peers[i].IPs[0] == selIP
+	}
 	sort.Slice(s.Peers, func(i, j int) bool {
 		return strings.ToLower(s.Peers[i].HostName) < strings.ToLower(s.Peers[j].HostName)
 	})
 	return s
+}
+
+// stPeerSlice gathers the status peers (self included; self can never be
+// the selected exit, so including it only costs one comparison) for
+// ts98ExitSelStable.
+func stPeerSlice(self *ipnstate.PeerStatus, peer map[key.NodePublic]*ipnstate.PeerStatus) []*ipnstate.PeerStatus {
+	out := make([]*ipnstate.PeerStatus, 0, len(peer)+1)
+	if self != nil {
+		out = append(out, self)
+	}
+	for _, p := range peer {
+		out = append(out, p)
+	}
+	return out
 }
 
 // traySettings is the /settings wire shape (g98#84).
@@ -265,7 +340,7 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 
 	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(trayStatusOf(lb, started))
+		json.NewEncoder(w).Encode(trayStatusOf(lb, started, logf))
 	})
 	// go98 (g98#71): /nodes — the GUI's node list, as a FLAT line protocol.
 	// The /status JSON schema is load-bearing for the tray's byte-window
@@ -294,6 +369,10 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 			}
 			return fmt.Sprintf("user-%d", uint64(id))
 		}
+		// the selected-exit answer is stabilized against the prefs
+		// (ts98ExitSelStable, g98#106 follow-up) — the raw per-computation
+		// flag was measured flapping around prefs transitions.
+		selIP := ts98ExitSelStable(lb, stPeerSlice(st.Self, st.Peer), logf)
 		var b strings.Builder
 		add := func(tag string, p *ipnstate.PeerStatus) {
 			name, ip, os := "-", "-", "-"
@@ -314,7 +393,7 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 				}
 				on = p.Online
 				eo = p.ExitNodeOption
-				es = p.ExitNode
+				es = selIP != "" && ip == selIP
 				user = userName(p.UserID)
 			}
 			fmt.Fprintf(&b, "%s\t%s\t%s\t%t\t%s\t%t\t%t\t%s\t%s\n",
