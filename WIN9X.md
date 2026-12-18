@@ -161,6 +161,11 @@ git rebase --onto v1.108.0 v1.106.7 pin-v1.106.7
 git branch -m pin-v1.106.7 pin-v1.108.0
 ```
 
+`rerere.enabled` is on for this repo: conflict resolutions we record are
+auto-replayed on the next re-pin, so repeated conflicts across pins cost
+nothing the second time. A rebase can always be `git rebase --abort`ed with
+zero damage — when in doubt, abort, inspect, retry.
+
 Resolve conflicts against this file's delta list, then verify two things before
 finishing:
 
