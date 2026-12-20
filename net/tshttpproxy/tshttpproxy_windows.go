@@ -289,7 +289,22 @@ var getProxyForURLOpts = sync.OnceValue(func() *winHTTPAutoProxyOptions {
 	// on environments where a proxy is required.
 	//
 	// https://web.archive.org/web/20250529044903/https://learn.microsoft.com/en-us/windows/win32/api/winhttp/ns-winhttp-winhttp_autoproxy_options
-	if wingoes.IsWin10BuildOrGreater(wingoes.Win10Build1703) {
+	// go98 (g98#101): wingoes' version check PANICS on anything that is not
+	// 10.0.x — its init() demands 10.0 and panics otherwise (read from the
+	// module source), and its verCheckManifest calls ntdll!
+	// RtlGetNtVersionNumbers, absent on W2K's ntdll (measured 2026-12-18 off
+	// the VM's own ntdll; W2K's 5.0 version numbers would panic it anyway).
+	// Win9x never reaches here (winhttpAvailable is false — no winhttp.dll).
+	// So gate on wingoes' actual precondition — the ntdll export — instead of
+	// decoding a version number: W2K's GetVersion packs the BUILD number in the
+	// high word (measured 0x08930005 on 5.0.2195), which fooled a first attempt.
+	// The flag itself stays Win10-1703+-only: earlier systems fail
+	// GetProxyForURL with ERROR_INVALID_PARAMETER if it is set.
+	// Find() == nil means the export IS present (Win10+); on W2K it errors
+	// and the wingoes call is skipped. (A != nil flip was tried and measured
+	// 2026-12-19 on win2k-ts98: it panicked here — do not re-flip.)
+	if syscall.NewLazyDLL("ntdll.dll").NewProc("RtlGetNtVersionNumbers").Find() == nil &&
+		wingoes.IsWin10BuildOrGreater(wingoes.Win10Build1703) {
 		opts.DwFlags |= winHTTP_AUTOPROXY_ALLOW_AUTOCONFIG
 	}
 	return opts
