@@ -618,7 +618,10 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 		// Carve-outs go in BEFORE the flip: while the default still points at
 		// the physical gateway nothing loops, so this installs the exemptions
 		// without racing the collapse they exist to prevent. (g98#81)
-		ts98ExitRoute.carveSync(ts98ExitRoute.desiredCarves(lb, st, logf), logf)
+		// forceDNS when offline: a swapped node that has lost control is often
+		// a carve gap, not a dead exit — re-resolve so the carve set catches
+		// the DNS rotation before the collapse detector judges the probe.
+		ts98ExitRoute.carveSync(ts98ExitRoute.desiredCarves(lb, st, !online, logf), logf)
 		want = ourIP
 	} else if len(ts98ExitRoute.carved) > 0 {
 		ts98ExitRoute.carveClear(logf)
@@ -626,15 +629,28 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 	ts98Apply(want, logf)
 }
 
-const carveDNSCache = 10 * time.Minute
+const carveDNSCache = 2 * time.Minute
 
 // resolveIPs4 caches IPv4 lookups (including failures) for carveDNSCache so a
 // 30 s tick does not hammer DNS. The system resolver is reached over the
 // physical adapter's on-link subnet, so this works even while the tunnel owns
 // the default route.
-func (e *exitRoute) resolveIPs4(host string, logf logger.Logf) []netip.Addr {
-	if ent, ok := e.dnsCache[host]; ok && time.Now().Before(ent.exp) {
-		return ent.ips
+//
+// force bypasses the cache read (the fresh answer is still cached). It exists
+// because the control plane's DNS answers ROTATE: measured 2026-12-20 on
+// win2k-ts98, controlplane.tailscale.com returned a different subset of its
+// 192.200.0.x pool across queries, and a carve set built from one cached
+// resolution missed the addresses a later dial picked — with the default
+// route swapped, those dials rode into the tunnel and the node lost its login
+// ("fetch control key ... context deadline exceeded"). Callers force a
+// resolution whenever the node is offline while swapped: that state is the
+// only one where a carve gap is fatal, so it is the only one that pays for
+// the extra lookups.
+func (e *exitRoute) resolveIPs4(host string, force bool, logf logger.Logf) []netip.Addr {
+	if !force {
+		if ent, ok := e.dnsCache[host]; ok && time.Now().Before(ent.exp) {
+			return ent.ips
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -659,7 +675,9 @@ func (e *exitRoute) resolveIPs4(host string, logf logger.Logf) []netip.Addr {
 // default route is at our adapter: peers' current WireGuard endpoints, every
 // DERP relay (IPv4 literal or resolved hostname), and the control plane. Tailnet-
 // range addresses are never carved — that traffic is supposed to ride the tunnel.
-func (e *exitRoute) desiredCarves(lb *ipnlocal.LocalBackend, st *ipnstate.Status, logf logger.Logf) map[netip.Addr]bool {
+// forceDNS re-resolves every hostname instead of serving the cache — see
+// resolveIPs4 for why a cached answer can be a stale subset.
+func (e *exitRoute) desiredCarves(lb *ipnlocal.LocalBackend, st *ipnstate.Status, forceDNS bool, logf logger.Logf) map[netip.Addr]bool {
 	set := make(map[netip.Addr]bool)
 	add := func(a netip.Addr) {
 		if a.IsValid() && a.Is4() && !isTailnetIP(a) {
@@ -689,7 +707,7 @@ func (e *exitRoute) desiredCarves(lb *ipnlocal.LocalBackend, st *ipnstate.Status
 						add(a)
 					}
 				case n.HostName != "":
-					for _, a := range e.resolveIPs4(n.HostName, logf) {
+					for _, a := range e.resolveIPs4(n.HostName, forceDNS, logf) {
 						add(a)
 					}
 				}
@@ -706,7 +724,7 @@ func (e *exitRoute) desiredCarves(lb *ipnlocal.LocalBackend, st *ipnstate.Status
 		if a, err := netip.ParseAddr(u.Hostname()); err == nil {
 			add(a)
 		} else {
-			for _, a := range e.resolveIPs4(u.Hostname(), logf) {
+			for _, a := range e.resolveIPs4(u.Hostname(), forceDNS, logf) {
 				add(a)
 			}
 		}
