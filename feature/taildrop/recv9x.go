@@ -17,11 +17,11 @@ package taildrop
 //
 // WHY A DIRECT FILE ROOT. Without one, received files are staged under the
 // state dir and enumerated through the LocalAPI — useless to a person on 98.
-// RecvDir9x gives every receive a real folder (default C:\My Documents\
-// Taildrop — 98's My Documents is C:\My Documents for the common single-user
-// case, KB Q195110; the app resolves the shell folder itself for the picker),
-// so files simply appear where the user can see them. A changed folder takes
-// effect at the next node start: SetDirectFileRoot is a start-time knob
+// RecvDir9x gives every receive a real folder (default: the current user's
+// My Documents via the shell, plus \Taildrop — g98#106; the literal
+// C:\My Documents\Taildrop is only the last-resort fallback when the shell
+// call fails), so files simply appear where the user can see them. A changed
+// folder takes effect at the next node start: SetDirectFileRoot is a start-time knob
 // upstream, and restarting the daemon is a normal operation on 98.
 //
 // Registry access is raw advapi32 syscalls, the pattern proven on 9x by
@@ -37,9 +37,12 @@ import (
 const (
 	ts98SettingsKey9x = `Software\Ts98\Settings`
 
-	// DefaultRecvDir9x is the receive folder when the user has not chosen
-	// one. See the header comment for why this path.
+	// DefaultRecvDir9x is the last-resort receive folder when both the user's
+	// choice and the shell-resolved default are unavailable — 98's My Documents
+	// is C:\My Documents for the common single-user case (KB Q195110).
 	DefaultRecvDir9x = `C:\My Documents\Taildrop`
+
+	csidlPersonal9x = 0x0005
 )
 
 var (
@@ -49,7 +52,41 @@ var (
 	procRegQueryValueExA9x = advapi329x.NewProc("RegQueryValueExA")
 	procRegSetValueExA9x   = advapi329x.NewProc("RegSetValueExA")
 	procRegCloseKey9x      = advapi329x.NewProc("RegCloseKey")
+
+	// shell32: the per-user My Documents lookup. These exact export names are
+	// proven loadable on both platforms — the shipped TS98WIN.EXE imports the
+	// same two from SHELL32.dll and runs on 98 SE and W2K alike (measured from
+	// its import table, 2026-12-21).
+	shell329x                   = syscall.NewLazyDLL("shell32.dll")
+	procSHGetSpecialFolderLoc9x = shell329x.NewProc("SHGetSpecialFolderLocation")
+	procSHGetPathFromIDListA9x  = shell329x.NewProc("SHGetPathFromIDListA")
 )
+
+// shellMyDocsTaildrop9x resolves the current user's My Documents through the
+// shell and appends \Taildrop: C:\My Documents\Taildrop on 98, and
+// C:\Documents and Settings\<user>\My Documents\Taildrop on NT (the app's
+// settings picker has always resolved it this way — g98#84 — so the daemon's
+// default now agrees with what the UI shows instead of assuming the 98 path).
+// Empty string on any failure, so callers can fall back.
+func shellMyDocsTaildrop9x() string {
+	var pidl uintptr
+	// SHGetSpecialFolderLocation(NULL, CSIDL_PERSONAL, LPITEMIDLIST*) -> HRESULT
+	if res, _, _ := syscall.SyscallN(procSHGetSpecialFolderLoc9x.Addr(), 0,
+		csidlPersonal9x, uintptr(unsafe.Pointer(&pidl))); res != 0 || pidl == 0 {
+		return ""
+	}
+	var buf [260]byte
+	// SHGetPathFromIDListA(LPCITEMIDLIST, LPSTR) -> BOOL
+	if res, _, _ := syscall.SyscallN(procSHGetPathFromIDListA9x.Addr(), pidl,
+		uintptr(unsafe.Pointer(&buf[0]))); res == 0 {
+		return ""
+	}
+	p := toASCIIZ9x(buf[:])
+	if p == "" {
+		return ""
+	}
+	return p + `\Taildrop`
+}
 
 const (
 	hklmRoot9x      = uintptr(0x80000002)
@@ -143,10 +180,14 @@ func SetRecvAllowed9x(on bool) bool {
 	return ts98SetRegStr9x(settingsValRecv, v)
 }
 
-// RecvDir9x is the effective receive folder: the user's choice, or the
-// platform default. Always non-empty on Windows.
+// RecvDir9x is the effective receive folder: the user's choice, then the
+// shell-resolved per-user My Documents\Taildrop, then the literal fallback.
+// Always non-empty on Windows.
 func RecvDir9x() string {
 	if d := ts98GetRegStr9x(settingsValDir); d != "" {
+		return d
+	}
+	if d := shellMyDocsTaildrop9x(); d != "" {
 		return d
 	}
 	return DefaultRecvDir9x
