@@ -120,6 +120,16 @@ type exitRoute struct {
 	// installed; dnsCache memoizes infrastructure hostname lookups.
 	carved   map[netip.Addr]bool
 	dnsCache map[string]dnsCacheEnt
+	// dnsSeen is the union of every DNS-resolved infrastructure address seen
+	// this process lifetime. The control plane's DNS answers rotate which
+	// subset of its address pool they return (measured 2026-12-21 on
+	// win2k-ts98: three queries, three different 8-address subsets, 14
+	// distinct addresses total), so a carve set that only holds the LATEST
+	// resolution can never cover what the next dial picks. DNS-derived carves
+	// are therefore cumulative: a stale /32 to retired infrastructure is
+	// harmless, a missing one costs the login. Netmap-derived addresses
+	// (peer endpoints) stay current-only — the netmap is authoritative.
+	dnsSeen map[netip.Addr]bool
 
 	// NT adapter-IP state (g98#104): the swap's gateway is our own tailnet
 	// IP, which W2K's route.exe only accepts once the ts98 adapter actually
@@ -684,6 +694,21 @@ func (e *exitRoute) desiredCarves(lb *ipnlocal.LocalBackend, st *ipnstate.Status
 			set[a] = true
 		}
 	}
+	// addDNS: like add, but the address also joins dnsSeen and everything
+	// dnsSeen has ever held joins the desired set (cumulative carve, see the
+	// field comment).
+	addDNS := func(a netip.Addr) {
+		if a.IsValid() && a.Is4() && !isTailnetIP(a) {
+			if e.dnsSeen == nil {
+				e.dnsSeen = map[netip.Addr]bool{}
+			}
+			e.dnsSeen[a] = true
+			set[a] = true
+		}
+	}
+	for a := range e.dnsSeen {
+		set[a] = true
+	}
 	for _, ps := range st.Peer {
 		if ps == nil || ps.CurAddr == "" {
 			continue
@@ -708,7 +733,7 @@ func (e *exitRoute) desiredCarves(lb *ipnlocal.LocalBackend, st *ipnstate.Status
 					}
 				case n.HostName != "":
 					for _, a := range e.resolveIPs4(n.HostName, forceDNS, logf) {
-						add(a)
+						addDNS(a)
 					}
 				}
 			}
@@ -725,7 +750,7 @@ func (e *exitRoute) desiredCarves(lb *ipnlocal.LocalBackend, st *ipnstate.Status
 			add(a)
 		} else {
 			for _, a := range e.resolveIPs4(u.Hostname(), forceDNS, logf) {
-				add(a)
+				addDNS(a)
 			}
 		}
 	}
