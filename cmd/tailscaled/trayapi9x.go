@@ -617,9 +617,14 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 			f.Flush()
 		}
 		// Same 500 ms grace as the tsnet-era handler: let the response reach
-		// the tray before the process goes away.
+		// the tray before the process goes away. Then reap: stop the pump and
+		// clear out any in-flight route/ipconfig child before exiting
+		// (g98#109 — an orphaned route.exe console is the "you must quit this
+		// program" chain on shutdown). The tray's 2 s socket timeout may fire
+		// first; the daemon finishes reaping and exits regardless.
 		go func() {
 			time.Sleep(500 * time.Millisecond)
+			ts98ReapChildren(logf, 2*time.Second)
 			os.Exit(0)
 		}()
 	})

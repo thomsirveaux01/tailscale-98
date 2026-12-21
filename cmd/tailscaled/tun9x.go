@@ -86,6 +86,9 @@ func ts98Pump(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 	const diagEvery = 5 * time.Minute
 	var lastDiag time.Time
 	for range time.Tick(5 * time.Second) {
+		if ts98ChildrenStopped() {
+			return /* g98#109: shutdown in progress — stop spawning */
+		}
 		if ts98Dev == nil {
 			return
 		}

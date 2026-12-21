@@ -69,7 +69,13 @@ func ts98QuitListen(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		Trace: func(m win32.MSG) {
 			ts98QuitNote(logf, fmt.Sprintf("quit98: msg=0x%x hwnd=%#x wp=%#x", m.Message, uint(m.HWND), uint(m.WParam)))
 		},
-		Grace: 3 * time.Second,
+		// g98#109: before the process goes, stop the exit-route pump and
+		// clear any in-flight route/ipconfig child — an orphaned route.exe
+		// console is the "you must quit this program" chain on shutdown
+		// (measured on ts98-dev with an exit node selected). 2.5 s fits
+		// inside the 3 s grace below.
+		OnQuit: func() { ts98ReapChildren(logf, 2500*time.Millisecond) },
+		Grace:  3 * time.Second,
 	})
 	ts98QuitNote(logf, a.Status())
 }

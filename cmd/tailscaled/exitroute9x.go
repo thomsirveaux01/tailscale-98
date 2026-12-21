@@ -86,10 +86,28 @@ const ts98NTAdapterDesc = "ts98 Virtual Network Adapter"
 // otherwise gets a fresh DOS box — the "ROUTE" flash storm reported 2026-12-15
 // (one startup burst of ~105, then one per tick while swapped). HideWindow
 // rides STARTF_USESHOWWINDOW/SW_HIDE through the Go-98 fork's 9x spawn path.
-func ts98Exec(name string, args ...string) *exec.Cmd {
+func ts98Exec(name string, args ...string) *ts98Cmd {
 	cmd := exec.Command(name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	return cmd
+	return &ts98Cmd{cmd}
+}
+
+// ts98Cmd is exec.Cmd registered with the shutdown reaper (childreap.go,
+// g98#109): the child is in the registry for the whole run, so a session
+// end can stop the pump and terminate anything still in flight before the
+// daemon exits. Method names match exec.Cmd so every call site is unchanged.
+type ts98Cmd struct{ *exec.Cmd }
+
+func (c *ts98Cmd) Output() ([]byte, error) {
+	childEnter(c.Cmd)
+	defer childExit(c.Cmd)
+	return c.Cmd.Output()
+}
+
+func (c *ts98Cmd) CombinedOutput() ([]byte, error) {
+	childEnter(c.Cmd)
+	defer childExit(c.Cmd)
+	return c.Cmd.CombinedOutput()
 }
 
 type exitRoute struct {
