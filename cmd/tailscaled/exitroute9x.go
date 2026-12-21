@@ -487,6 +487,68 @@ func (e *exitRoute) ntAdapterReady(ourIP netip.Addr, logf logger.Logf) bool {
 	return true
 }
 
+// ts98NTAdapterIPTick keeps the ts98 adapter holding the node's current
+// tailnet IPv4 on NT, unconditionally. (ntAdapterReady above only guarantees
+// the address ahead of an exit-route swap; with no exit node selected on W2K
+// nothing else wrote it — on 9x that write is t98setup's netconf pass, which
+// fails on NT by design.)
+//
+// WHY. Measured 2026-12-21 (win2k-ts98, after a state-wipe re-auth): the new
+// node identity got a new address while the adapter still held the previous
+// session's static IP. W2K's conflict detection then fired — "IP address
+// conflict" system dialog — because a live tailnet peer answered for the
+// address the adapter was still claiming, and the VM's own NetBIOS
+// broadcasts from the stale address rode the tunnel as if from that peer.
+// The tick makes the NT adapter follow the node, the NT equivalent of the
+// 9x install-time netconf write. ntEnsureAdapterIP is idempotent, so overlap
+// with the swap's readiness check converges on the same address harmlessly.
+var (
+	ntIPCheckedAt time.Time
+	ntIPLastErr   string
+)
+
+func ts98NTAdapterIPTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
+	if !ts98IsNT {
+		return // 9x: t98setup/netconf owns this write
+	}
+	const checkEvery = 60 * time.Second
+	if time.Since(ntIPCheckedAt) < checkEvery {
+		return
+	}
+	ntIPCheckedAt = time.Now()
+
+	st := lb.Status()
+	if st == nil || st.Self == nil {
+		return
+	}
+	var ourIP netip.Addr
+	for _, a := range st.Self.TailscaleIPs {
+		if a.Is4() {
+			ourIP = a
+			break
+		}
+	}
+	if !ourIP.IsValid() {
+		return
+	}
+	ad, err := ts98NTAdapter()
+	if err != nil {
+		return // adapter not found/unreadable; the swap's readiness check logs its own error
+	}
+	if ad.ip == ourIP && !ad.dhcp {
+		return // the normal case, every minute, silently
+	}
+	logf("ts98 nt-adapter: %q holds %v (dhcp=%v), node IP is %v — writing", ad.name, ad.ip, ad.dhcp, ourIP)
+	if err := ts98ExitRoute.ntEnsureAdapterIP(ourIP, logf); err != nil {
+		if msg := err.Error(); msg != ntIPLastErr {
+			ntIPLastErr = msg
+			logf("ts98 nt-adapter: IP write failed: %v", err)
+		}
+	} else {
+		ntIPLastErr = ""
+	}
+}
+
 // ts98ExitRouteTick is called from ts98Pump every 5 s and throttles itself
 // to a 30 s reconciliation. It only spawns route.exe when the desired
 // gateway is not the one we last applied, so an idle machine pays nothing.

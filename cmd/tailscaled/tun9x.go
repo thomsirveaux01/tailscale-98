@@ -93,6 +93,7 @@ func ts98Pump(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 			return
 		}
 		ts98ExitRouteTick(lb, logf)   /* g98#80: throttled to 30 s inside */
+		ts98NTAdapterIPTick(lb, logf) /* g98#110: NT adapter follows the node IP */
 		st := lb.Status()
 		if st == nil {
 			continue
