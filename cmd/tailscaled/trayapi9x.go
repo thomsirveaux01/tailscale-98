@@ -639,7 +639,7 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 
 	ln, err := net.Listen("tcp", trayAPIAddr)
 	if err != nil {
-		logf("ts98 tray API: listen %s: %v — the tray will see the node as not running", trayAPIAddr, err)
+		logf("ts98 tray API: listen %s: %v -- the tray will see the node as not running", trayAPIAddr, err)
 		return
 	}
 	logf("ts98 tray API listening on %s", trayAPIAddr)

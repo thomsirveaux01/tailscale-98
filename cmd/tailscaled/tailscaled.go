@@ -278,7 +278,7 @@ store state on filesystem.`)
 	// the tray-API port, this second copy exits before touching tun, prefs, or
 	// the log file (see ts98AnotherDaemon in trayapi9x.go).
 	if args.tunname == "ts98" && ts98AnotherDaemon() {
-		log.Printf("ts98d: another ts98 daemon already owns %s — exiting", trayAPIAddr)
+		log.Printf("ts98d: another ts98 daemon already owns %s -- exiting", trayAPIAddr)
 		os.Exit(0)
 	}
 

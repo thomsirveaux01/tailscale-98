@@ -475,13 +475,13 @@ func (e *exitRoute) ntAdapterReady(ourIP netip.Addr, logf logger.Logf) bool {
 	err := e.ntEnsureAdapterIP(ourIP, logf)
 	if err != nil {
 		if e.ntErr == nil || e.ntErr.Error() != err.Error() {
-			logf("ts98 exit-route: NT adapter IP for %s not in place: %v — holding the swap off", ourIP, err)
+			logf("ts98 exit-route: NT adapter IP for %s not in place: %v -- holding the swap off", ourIP, err)
 		}
 		e.ntErr = err
 		return false
 	}
 	if e.ntErr != nil {
-		logf("ts98 exit-route: NT adapter IP %s in place — swap may proceed", ourIP)
+		logf("ts98 exit-route: NT adapter IP %s in place -- swap may proceed", ourIP)
 	}
 	e.ntErr = nil
 	return true
@@ -538,7 +538,7 @@ func ts98NTAdapterIPTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 	if ad.ip == ourIP && !ad.dhcp {
 		return // the normal case, every minute, silently
 	}
-	logf("ts98 nt-adapter: %q holds %v (dhcp=%v), node IP is %v — writing", ad.name, ad.ip, ad.dhcp, ourIP)
+	logf("ts98 nt-adapter: %q holds %v (dhcp=%v), node IP is %v -- writing", ad.name, ad.ip, ad.dhcp, ourIP)
 	if err := ts98ExitRoute.ntEnsureAdapterIP(ourIP, logf); err != nil {
 		if msg := err.Error(); msg != ntIPLastErr {
 			ntIPLastErr = msg
@@ -580,7 +580,7 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 		if err != nil {
 			if !ts98ExitRoute.inert {
 				ts98ExitRoute.inert = true
-				logf("ts98 exit-route: route print failed: %v — exit-node default-route management is inert", err)
+				logf("ts98 exit-route: route print failed: %v -- exit-node default-route management is inert", err)
 			}
 			return
 		}
@@ -614,7 +614,7 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 		if !gw.IsValid() {
 			if !ts98ExitRoute.inert {
 				ts98ExitRoute.inert = true
-				logf("ts98 exit-route: no physical gateway discoverable (default=%v) — retrying", a)
+				logf("ts98 exit-route: no physical gateway discoverable (default=%v) -- retrying", a)
 			}
 			return
 		}
@@ -641,7 +641,7 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 	if swapped && !online && time.Since(ts98ExitRoute.appliedAt) > time.Minute {
 		ts98ExitRoute.fails++
 		ts98ExitRoute.lastFail = time.Now()
-		logf("ts98 exit-route: node offline %ds after the swap — restoring %s "+
+		logf("ts98 exit-route: node offline %ds after the swap -- restoring %s "+
 			"(probe %d, backing off %s)",
 			int(time.Since(ts98ExitRoute.appliedAt).Seconds()),
 			ts98ExitRoute.physGW, ts98ExitRoute.fails, ts98ExitRoute.backoff())
@@ -663,11 +663,11 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 				// skipped invalid gateways, which is exactly the state a
 				// failed swap or a manual delete leaves behind — the one
 				// state that must never persist.
-				logf("ts98 exit-route: default route missing (believed %s) — re-applying",
+				logf("ts98 exit-route: default route missing (believed %s) -- re-applying",
 					ts98ExitRoute.applied)
 				ts98ApplyMissing(ts98ExitRoute.applied, logf)
 			case a != ts98ExitRoute.applied:
-				logf("ts98 exit-route: route drifted to %s (believed %s) — re-applying",
+				logf("ts98 exit-route: route drifted to %s (believed %s) -- re-applying",
 					a, ts98ExitRoute.applied)
 				ts98Apply(ts98ExitRoute.applied, logf)
 			}
@@ -677,7 +677,7 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 	// A swap that survives is a success: forget the failures.
 	if swapped && online && time.Since(ts98ExitRoute.appliedAt) >= surviveReset {
 		if ts98ExitRoute.fails > 0 {
-			logf("ts98 exit-route: swap survived %s — exit routing looks healthy, backoff reset", surviveReset)
+			logf("ts98 exit-route: swap survived %s -- exit routing looks healthy, backoff reset", surviveReset)
 		}
 		ts98ExitRoute.fails = 0
 	}
