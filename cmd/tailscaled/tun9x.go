@@ -65,7 +65,7 @@ func ts98TunEngine(logf logger.Logf, sys *tsd.System, conf *wgengine.Config) (bo
 	if err != nil {
 		return false, fmt.Errorf("ts98tun.Open: %w — the ts98 miniport driver is not " +
 			"installed or loaded; refusing to start a node that would look connected " +
-			"while carrying no traffic")
+			"while carrying no traffic", err)
 	}
 	ts98Dev = dev
 	conf.Tun = dev
