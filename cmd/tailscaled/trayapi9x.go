@@ -346,11 +346,13 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 	// The /status JSON schema is load-bearing for the tray's byte-window
 	// scanner; the C GUI gets something it can parse with strtok instead:
 	// one line per node, tab-separated:
-	//   tag \t name \t ip \t online \t lastSeen \t exitOpt \t exitSel \t os \t user
+	//   tag \t name \t ip \t online \t lastSeen \t exitOpt \t exitSel \t os \t user \t stableID
 	// tag is "self" or "peer"; online is true/false; lastSeen is RFC3339 or
 	// "-"; the exit flags are true/false; user is the OWNER's display name
 	// (fallback: login name, then user-<id>) so the GUI can group by user
-	// like the real Tailscale app. Plain text, one Write.
+	// like the real Tailscale app; stableID (g98#118, last column so old
+	// GUIs that read nine fields ignore it) is what the file-put endpoint
+	// addresses a target by. Plain text, one Write.
 	mux.HandleFunc("/nodes", func(w http.ResponseWriter, r *http.Request) {
 		st := lb.Status()
 		w.Header().Set("Content-Type", "text/plain")
@@ -377,8 +379,14 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		add := func(tag string, p *ipnstate.PeerStatus) {
 			name, ip, os := "-", "-", "-"
 			seen, on, eo, es := "-", false, false, false
-			user := "-"
+			user, sid := "-", "-"
 			if p != nil {
+				/* PeerStatus.ID is the tailcfg.NodeID string the file-put
+				 * endpoint addresses by — the same value the CLI's
+				 * getTargetStableID returns (cmd/tailscale/cli/file.go). */
+				if p.ID != "" {
+					sid = string(p.ID)
+				}
 				if p.HostName != "" {
 					name = p.HostName
 				}
@@ -396,8 +404,8 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 				es = selIP != "" && ip == selIP
 				user = userName(p.UserID)
 			}
-			fmt.Fprintf(&b, "%s\t%s\t%s\t%t\t%s\t%t\t%t\t%s\t%s\n",
-				tag, name, ip, on, seen, eo, es, os, user)
+			fmt.Fprintf(&b, "%s\t%s\t%s\t%t\t%s\t%t\t%t\t%s\t%s\t%s\n",
+				tag, name, ip, on, seen, eo, es, os, user, sid)
 		}
 		add("self", st.Self)
 		for _, p := range st.Peer {
