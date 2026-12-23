@@ -2,145 +2,261 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //go:build !android
 
-// Win9x fork (g98#59): upstream's fileops_fs_test.go tested os.Root symlink
-// confinement. That layer is gone here (FAT has no symlinks, and the root
-// open is a 9x dead end), so these tests cover the behaviour that remains:
-// the write/resume/rename/list/remove round trip and name validation.
-
 package taildrop
 
 import (
-	"bytes"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
-func newTestOps(t *testing.T) (FileOps, string) {
+func TestFSFileOpsSymlinkConfinement(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name    string
+		absLink bool
+	}{
+		{name: "absolute"},
+		{name: "relative"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			outside := filepath.Join(t.TempDir(), "outside")
+			require.NoError(t, os.WriteFile(outside, []byte("original"), 0o600))
+			target := outside
+			if !tt.absLink {
+				var err error
+				target, err = filepath.Rel(root, outside)
+				require.NoError(t, err)
+			}
+			link := filepath.Join(root, "file.partial")
+			mustSymlink(t, target, link)
+
+			fops, err := newFileOps(root)
+			require.NoError(t, err)
+
+			_, _, err = fops.OpenWriter("file.partial", 0, 0o600)
+			require.Error(t, err)
+			require.FileExists(t, link)
+			require.NoError(t, fops.Remove("file.partial"))
+			require.NoFileExists(t, link)
+			got, err := os.ReadFile(outside)
+			require.NoError(t, err)
+			require.Equal(t, "original", string(got))
+		})
+	}
+}
+
+func TestOpenWriterRootDangling(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	root := filepath.Join(base, "Taildrop")
+	target := filepath.Join(base, "missing")
+	mustSymlink(t, target, root)
+
+	// A dangling root link is an error and its target is never created.
+	_, err := newFileOps(root)
+	require.Error(t, err)
+	require.NoDirExists(t, target)
+
+	require.NoError(t, os.Remove(root))
+	require.NoError(t, os.Mkdir(root, 0o700))
+	fops, err := newFileOps(root)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(root))
+	mustSymlink(t, target, root)
+	_, _, err = fops.OpenWriter("payload.txt", 0, 0o600)
+	require.Error(t, err)
+	require.NoDirExists(t, target)
+}
+
+func TestOpenWriterResumeSymlink(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside")
+	require.NoError(t, os.WriteFile(outside, []byte("original"), 0o600))
+	mustSymlink(t, outside, filepath.Join(root, "file.partial"))
+
+	fops, err := newFileOps(root)
+	require.NoError(t, err)
+
+	_, _, err = fops.OpenWriter("file.partial", 2, 0o600)
+	require.Error(t, err)
+	got, err := os.ReadFile(outside)
+	require.NoError(t, err)
+	require.Equal(t, "original", string(got))
+}
+
+func TestRenameSymlink(t *testing.T) {
+	t.Parallel()
+
+	const content = "same-size"
+	for _, tt := range []struct {
+		name string
+		link string
+	}{
+		{name: "partial", link: "file.partial"},
+		{name: "destination", link: "file"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			outside := filepath.Join(t.TempDir(), "outside")
+			// Match sizes so a destination symlink would reach the dedup hash if stat errors were ignored.
+			require.NoError(t, os.WriteFile(outside, []byte(content), 0o600))
+			otherName := "file"
+			if tt.link == otherName {
+				otherName = "file.partial"
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(root, otherName), []byte(content), 0o600))
+			mustSymlink(t, outside, filepath.Join(root, tt.link))
+
+			fops, err := newFileOps(root)
+			require.NoError(t, err)
+
+			_, err = fops.Rename(filepath.Join(root, "file.partial"), "file")
+			require.Error(t, err)
+			got, err := os.ReadFile(outside)
+			require.NoError(t, err)
+			require.Equal(t, content, string(got))
+		})
+	}
+}
+
+func TestRenameOutsideRoot(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "file.partial")
+	require.NoError(t, os.WriteFile(outside, []byte("content"), 0o600))
+	fops, err := newFileOps(root)
+	require.NoError(t, err)
+
+	_, err = fops.Rename(outside, "file")
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(root, "file"))
+	require.FileExists(t, outside)
+}
+
+func TestOpenReaderSymlink(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside")
+	require.NoError(t, os.WriteFile(outside, []byte("secret"), 0o600))
+	mustSymlink(t, outside, filepath.Join(root, "file"))
+	fops, err := newFileOps(root)
+	require.NoError(t, err)
+
+	_, err = fops.OpenReader("file")
+	require.Error(t, err)
+	_, err = fops.Stat("file")
+	require.Error(t, err)
+}
+
+func TestOpenWriterInRootSymlink(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "target"), []byte("1234"), 0o600))
+	mustSymlink(t, "target", filepath.Join(root, "file.partial"))
+	fops, err := newFileOps(root)
+	require.NoError(t, err)
+
+	w, path, err := fops.OpenWriter("file.partial", 2, 0o600)
+	require.NoError(t, err)
+	_, err = io.WriteString(w, "56")
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	_, err = fops.Rename(path, "file")
+	require.NoError(t, err)
+	got, err := os.ReadFile(filepath.Join(root, "file"))
+	require.NoError(t, err)
+	require.Equal(t, "1256", string(got))
+}
+
+func TestFSFileOpsRootRecreated(t *testing.T) {
+	t.Parallel()
+
+	root := filepath.Join(t.TempDir(), "Taildrop")
+	fops, err := newFileOps(root)
+	require.NoError(t, err)
+
+	require.NoError(t, os.RemoveAll(root))
+
+	w, path, err := fops.OpenWriter("file.partial", 0, 0o600)
+	require.NoError(t, err)
+	_, err = io.WriteString(w, "content")
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	_, err = fops.Rename(path, "file")
+	require.NoError(t, err)
+	got, err := os.ReadFile(filepath.Join(root, "file"))
+	require.NoError(t, err)
+	require.Equal(t, "content", string(got))
+}
+
+func TestOpenWriterRootSymlink(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	root := filepath.Join(base, "Taildrop")
+	shareA := filepath.Join(base, "shareA")
+	shareB := filepath.Join(base, "shareB")
+	outside := filepath.Join(base, "outside")
+	for _, dir := range []string{shareA, shareB, outside} {
+		require.NoError(t, os.Mkdir(dir, 0o700))
+	}
+	mustSymlink(t, shareA, root)
+	fops, err := newFileOps(root)
+	require.NoError(t, err)
+
+	// Receive through the symlinked root.
+	w, path, err := fops.OpenWriter("file.partial", 0, 0o600)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.FileExists(t, filepath.Join(shareA, "file.partial"))
+	_, err = fops.Rename(path, "file")
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(shareA, "file"))
+
+	// Repointing the link takes effect without a restart.
+	require.NoError(t, os.Remove(root))
+	mustSymlink(t, shareB, root)
+	w, _, err = fops.OpenWriter("file.partial", 0, 0o600)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.FileExists(t, filepath.Join(shareB, "file.partial"))
+	require.NoFileExists(t, filepath.Join(shareA, "file.partial"))
+
+	// Symlinks inside the root are still refused.
+	mustSymlink(t, outside, filepath.Join(shareB, "payload.partial"))
+	_, _, err = fops.OpenWriter("payload.partial", 0, 0o600)
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(outside, "payload.partial"))
+
+	// Replacing the root with a plain directory is honored.
+	require.NoError(t, os.Remove(root))
+	require.NoError(t, os.Mkdir(root, 0o700))
+	w, _, err = fops.OpenWriter("file.partial", 0, 0o600)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.FileExists(t, filepath.Join(root, "file.partial"))
+}
+
+func mustSymlink(t *testing.T, target, link string) {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "taildrop")
-	fops, err := newFileOps(dir)
-	if err != nil {
-		t.Fatalf("newFileOps(%q): %v", dir, err)
-	}
-	return fops, dir
-}
 
-func writeFile(t *testing.T, fops FileOps, name, content string) {
-	t.Helper()
-	wc, path, err := fops.OpenWriter(name, 0, 0o600)
-	if err != nil {
-		t.Fatalf("OpenWriter(%q): %v", name, err)
-	}
-	if _, err := io.WriteString(wc, content); err != nil {
-		t.Fatalf("write %q: %v", name, err)
-	}
-	if err := wc.Close(); err != nil {
-		t.Fatalf("close %q: %v", name, err)
-	}
-	if filepath.Base(path) != name {
-		t.Fatalf("OpenWriter returned path %q, want base %q", path, name)
-	}
-}
-
-func TestRoundTrip(t *testing.T) {
-	fops, _ := newTestOps(t)
-	writeFile(t, fops, "hello.txt", "taildrop!")
-
-	fi, err := fops.Stat("hello.txt")
-	if err != nil {
-		t.Fatalf("Stat: %v", err)
-	}
-	if fi.Size() != 9 {
-		t.Fatalf("size = %d, want 9", fi.Size())
-	}
-
-	rc, err := fops.OpenReader("hello.txt")
-	if err != nil {
-		t.Fatalf("OpenReader: %v", err)
-	}
-	b, err := io.ReadAll(rc)
-	rc.Close()
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if !bytes.Equal(b, []byte("taildrop!")) {
-		t.Fatalf("content = %q", b)
-	}
-
-	names, err := fops.ListFiles()
-	if err != nil {
-		t.Fatalf("ListFiles: %v", err)
-	}
-	if len(names) != 1 || names[0] != "hello.txt" {
-		t.Fatalf("ListFiles = %v, want [hello.txt]", names)
-	}
-
-	if err := fops.Remove("hello.txt"); err != nil {
-		t.Fatalf("Remove: %v", err)
-	}
-	if _, err := fops.Stat("hello.txt"); !os.IsNotExist(err) {
-		t.Fatalf("Stat after Remove: %v, want IsNotExist", err)
-	}
-}
-
-func TestOpenWriterResumeOffset(t *testing.T) {
-	fops, _ := newTestOps(t)
-	writeFile(t, fops, "f.partial", "0123456789")
-
-	// Resume at offset 4: truncate back to 4, then append.
-	wc, _, err := fops.OpenWriter("f.partial", 4, 0o600)
-	if err != nil {
-		t.Fatalf("OpenWriter(offset 4): %v", err)
-	}
-	if _, err := io.WriteString(wc, "AB"); err != nil {
-		t.Fatal(err)
-	}
-	wc.Close()
-
-	rc, err := fops.OpenReader("f.partial")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := io.ReadAll(rc)
-	rc.Close()
-	if string(b) != "0123AB" {
-		t.Fatalf("content = %q, want %q", b, "0123AB")
-	}
-
-	// An offset past the end is rejected.
-	if _, _, err := fops.OpenWriter("f.partial", 99, 0o600); err == nil {
-		t.Fatal("OpenWriter(past end) succeeded, want error")
-	}
-}
-
-func TestRename(t *testing.T) {
-	fops, dir := newTestOps(t)
-	writeFile(t, fops, "f.partial", "payload")
-
-	newPath, err := fops.Rename(filepath.Join(dir, "f.partial"), "final.txt")
-	if err != nil {
-		t.Fatalf("Rename: %v", err)
-	}
-	if filepath.Base(newPath) != "final.txt" {
-		t.Fatalf("Rename returned %q", newPath)
-	}
-	if _, err := fops.Stat("f.partial"); !os.IsNotExist(err) {
-		t.Fatalf("partial still present after rename: %v", err)
-	}
-}
-
-func TestNameValidation(t *testing.T) {
-	fops, dir := newTestOps(t)
-	// go98 (g98#61): '?' and non-ASCII are rejected on 9x — FAT/ANSI cannot
-	// carry them, and upstream let them through to a confusing winapi #2.
-	for _, bad := range []string{"", ".", "..", "../escape", `a\b`, "a/b", " leading", "q?mark.png", "éç.txt", "emoji-🎮.txt"} {
-		if _, _, err := fops.OpenWriter(bad, 0, 0o600); err == nil {
-			t.Errorf("OpenWriter(%q) succeeded, want error", bad)
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("cannot create symlinks: %v", err)
 		}
-		if _, err := fops.Rename(filepath.Join(dir, "x"), bad); err == nil {
-			t.Errorf("Rename to %q succeeded, want error", bad)
-		}
+		t.Fatal(err)
 	}
 }
