@@ -355,8 +355,56 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		// (ts98ExitSelStable, g98#106 follow-up) — the raw per-computation
 		// flag was measured flapping around prefs transitions.
 		selIP := ts98ExitSelStable(lb, stPeerSlice(st.Self, st.Peer), logf)
+
+		/* Display name (human 2026-12-23): HostName is the machine hostname and
+		 * Apple-platform peers all carry generic ones (measured on a live
+		 * tailnet: two tvOS peers both "apple-tv", two iOS peers both
+		 * "localhost", two Windows peers both "Craigs-Big-Rig"), while other
+		 * clients show the control-plane node name. Keep HostName while it is
+		 * unique across the netmap; on collision or when empty, fall back to
+		 * the MagicDNS label, which the control keeps unique. */
+		type trayNode struct {
+			tag string
+			p   *ipnstate.PeerStatus
+		}
+		var nodes []trayNode
+		push := func(tag string, p *ipnstate.PeerStatus) {
+			nodes = append(nodes, trayNode{tag, p})
+		}
+		push("self", st.Self)
+		for _, p := range st.Peer {
+			push("peer", p)
+		}
+		hostCnt := map[string]int{}
+		for _, nd := range nodes {
+			if nd.p != nil && nd.p.HostName != "" {
+				hostCnt[nd.p.HostName]++
+			}
+		}
+		suffix := st.MagicDNSSuffix
+		pickName := func(p *ipnstate.PeerStatus) string {
+			if p == nil {
+				return "-"
+			}
+			if p.HostName != "" && hostCnt[p.HostName] == 1 {
+				return p.HostName
+			}
+			dn := strings.TrimSuffix(p.DNSName, ".")
+			if suffix != "" {
+				dn = strings.TrimSuffix(dn, "."+suffix)
+			}
+			if dn != "" {
+				return dn
+			}
+			if p.HostName != "" {
+				return p.HostName
+			}
+			return "-"
+		}
+
 		var b strings.Builder
-		add := func(tag string, p *ipnstate.PeerStatus) {
+		for _, nd := range nodes {
+			tag, p := nd.tag, nd.p
 			name, ip, os := "-", "-", "-"
 			seen, on, eo, es := "-", false, false, false
 			user, sid := "-", "-"
@@ -367,9 +415,7 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 				if p.ID != "" {
 					sid = string(p.ID)
 				}
-				if p.HostName != "" {
-					name = p.HostName
-				}
+				name = pickName(p)
 				if len(p.TailscaleIPs) > 0 {
 					ip = p.TailscaleIPs[0].String()
 				}
@@ -386,10 +432,6 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 			}
 			fmt.Fprintf(&b, "%s\t%s\t%s\t%t\t%s\t%t\t%t\t%s\t%s\t%s\n",
 				tag, name, ip, on, seen, eo, es, os, user, sid)
-		}
-		add("self", st.Self)
-		for _, p := range st.Peer {
-			add("peer", p)
 		}
 		w.Write([]byte(b.String()))
 	})
