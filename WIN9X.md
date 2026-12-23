@@ -7,7 +7,7 @@
 | upstream | `https://github.com/tailscale/tailscale` |
 | pinned release | **v1.106.7** (tag commit `d2641f8fb`) |
 | live branch | **`pin-v1.106.7`** |
-| delta from the tag | **52 code files + the `.github/` deletion, in 53 commits** |
+| delta from the tag | **52 files (29 new + 23 modified) + the `.github/` deletion** |
 
 Note: raw `git diff --stat v1.106.7..pin-v1.106.7` also counts the deliberate
 `.github/` deletion (see below) and these two documentation files.
@@ -80,7 +80,6 @@ future rebase conflict point, so this list is the thing to keep small.
 | `feature/taildrop/ext.go` | M |
 | `feature/taildrop/fileops_fs.go` | M (g98#59: os.Root layer removed for 9x) |
 | `feature/taildrop/fileops_fs_other.go` | **A — new (g98#59)** |
-| `feature/taildrop/fileops_fs_test.go` | M |
 | `feature/taildrop/fileops_fs_windows.go` | **A — new (g98#59)** |
 | `feature/taildrop/peerapi.go` | M |
 | `feature/taildrop/recv9x.go` | **A — new** |
@@ -137,6 +136,8 @@ Win9x-specific security hardening — tracked in the workspace rules to-do.
 
 **The syspolicy guard** (`util/syspolicy/syspolicy_windows.go`, g98#46) is part of the same effort: the store registration starts with `user.Current()`, and 9x's advapi32 account APIs are `#120` stubs, so on 9x the registration is skipped and syspolicy is simply off. Without it the deferred init error surfaces inside `NewLocalBackend` and tailscaled dies at startup (measured both ways on `ts98-dev`).
 
+**Test files are not carried** (g98#132): `feature/taildrop/fileops_fs_test.go` was reverted to the upstream v1.106.7 text. The local adaptation was test-only (nothing we build compiles `_test.go`; the CI workflows are deleted on purpose) and it was the sole conflict of the v1.106.7 re-pin. Cost: `go test` on `feature/taildrop` does not compile on this branch; accepted.
+
 **The Taildrop file layer** (g98#59, g98#61): the upstream `fileops_fs.go` is built on `os.Root` (Go 1.24 directory confinement, `FILE_FLAG_BACKUP_SEMANTICS`-era Windows semantics, Vista-only directory enumeration). The layer is replaced for 9x: `joinDir`-based paths, ANSI kernel32 in `fileops_fs_windows.go` (the W forms are `#120` stubs on 9x), platform stubs in `fileops_fs_other.go`, and rejection of `?`/non-ASCII file names with a clean 400. FAT carries no symlinks, so dropping the root-confines-symlinks machinery loses nothing.
 
 **Why they change:** several Win32 exports resolve on 98 but are `#120
@@ -146,11 +147,15 @@ run time. The layer routes those subsystems around the unavailable APIs.
 ## Rebasing onto a new release
 
 Git remote configuration is not stored in the repository, so add upstream once per
-clone. Make pushing to Tailscale impossible at the transport layer:
+clone. Make pushing to Tailscale impossible at the transport layer, and fetch tags
+only -- re-pins need the tag and its history, never contributor branches (the
+1,428 fetched upstream head refs were pruned 2026-12-23, g98#132 housekeeping;
+`.git` went 108 MB -> 63 MB):
 
 ```
 git remote add upstream https://github.com/tailscale/tailscale
 git config remote.upstream.pushurl no-push://invalid
+git config remote.upstream.fetch '+refs/tags/*:refs/remotes/upstream/tags/*'
 ```
 
 Then fetch the new tag and replay our stack onto it:
