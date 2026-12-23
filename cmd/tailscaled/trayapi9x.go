@@ -277,14 +277,20 @@ func stPeerSlice(self *ipnstate.PeerStatus, peer map[key.NodePublic]*ipnstate.Pe
 	return out
 }
 
-// traySettings is the /settings wire shape (g98#84).
+// traySettings is the /settings wire shape (g98#84). AllowIncoming is the
+// GUI-facing negation of the ShieldsUp pref (human 2026-12-23): checked =
+// inbound tailnet connections allowed. Enforcement is the engine's own
+// inbound packet filter (filter.NewShieldsUpFilter) — no platform piece.
 type traySettings struct {
-	RecvFiles   bool   `json:"recvFiles"`
-	TaildropDir string `json:"taildropDir"`
+	RecvFiles     bool   `json:"recvFiles"`
+	TaildropDir   string `json:"taildropDir"`
+	AllowIncoming bool   `json:"allowIncoming"`
 }
 
-func traySettingsOf() traySettings {
-	return traySettings{RecvFiles: taildrop.RecvAllowed9x(), TaildropDir: taildrop.RecvDir9x()}
+func traySettingsOf(lb *ipnlocal.LocalBackend) traySettings {
+	return traySettings{RecvFiles:     taildrop.RecvAllowed9x(),
+		TaildropDir:   taildrop.RecvDir9x(),
+		AllowIncoming: !lb.Prefs().ShieldsUp()}
 }
 
 // ts98TrayWant sets WantRunning, the daemon-side equivalent of
@@ -481,10 +487,11 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		switch r.Method {
 		case "GET":
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(traySettingsOf())
+			json.NewEncoder(w).Encode(traySettingsOf(lb))
 		case "PUT":
 			var in struct {
-				RecvFiles   *bool   `json:"recvFiles"`
+				RecvFiles     *bool `json:"recvFiles"`
+				AllowIncoming *bool `json:"allowIncoming"`
 				TaildropDir *string `json:"taildropDir"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -498,6 +505,20 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 				}
 				logf("ts98 settings: recvFiles=%t (persisted)", *in.RecvFiles)
 			}
+			if in.AllowIncoming != nil {
+				/* GUI-checked means incoming allowed: the negation of the
+				 * ShieldsUp pref, applied through the same EditPrefs path the
+				 * CLI's `tailscale set --shields-up` uses. */
+				if _, err := lb.EditPrefs(&ipn.MaskedPrefs{
+					Prefs:        ipn.Prefs{ShieldsUp: !*in.AllowIncoming},
+					ShieldsUpSet: true,
+				}); err != nil {
+					http.Error(w, "shields-up pref not applied: "+err.Error(),
+						http.StatusInternalServerError)
+					return
+				}
+				logf("ts98 settings: allowIncoming=%t", *in.AllowIncoming)
+			}
 			if in.TaildropDir != nil && *in.TaildropDir != "" {
 				if taildrop.SetRecvDir9x(*in.TaildropDir) {
 					logf("ts98 settings: taildropDir=%q (applies at next node start)", *in.TaildropDir)
@@ -507,7 +528,7 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 				}
 			}
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(traySettingsOf())
+			json.NewEncoder(w).Encode(traySettingsOf(lb))
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
