@@ -5,35 +5,22 @@
 
 package main
 
-// trayapi9x.go — go98-patch: the status/lifecycle endpoint for the ts98 tray.
+// trayapi9x.go -- go98-patch: the status/lifecycle endpoint for the ts98
+// tray. The daemon serves the tsnet-era tsapi schema itself -- same
+// *ipnstate.Status, same field order and JSON shape, because the tray's
+// parser is a byte-window scanner and the shape is load-bearing -- instead
+// of adding a bridge to the real LocalAPI (loopback TCP 41200 on 9x,
+// ipn/gRPC, which a C tray cannot consume):
 //
-// WHY THIS EXISTS. The tsnet-era client served a small JSON status API on
-// 127.0.0.1:41112 (ts98/internal/tsapi) and the tray agent reads exactly that
-// schema. The daemon's real LocalAPI lives elsewhere (loopback TCP 41200 on
-// 9x) and speaks the ipn/gRPC surface, which a C tray cannot consume. Rather
-// than add a bridge process, the daemon serves the SAME schema itself here,
-// built from the same *ipnstate.Status the pump already reads, in the same
-// field order and JSON shape the tsnet-era producer used (the tray's parser is
-// a byte-window scanner — the shape is load-bearing, not incidental).
+//	GET  /status    status JSON (self/peers/ips/backendState/...)
+//	POST /up        WantRunning=true
+//	POST /down      WantRunning=false; daemon KEEPS RUNNING (human ruling:
+//	                Disconnect is the node offline, Exit is the process gone)
+//	POST /shutdown  answer, then exit 0.5 s later
+//	POST /exitnode?ip=<addr>  select exit (g98#80); bare /exitnode clears
 //
-// The wire format is reproduced field-for-field from ts98/internal/tsapi:
-//
-//	GET  /status    -> the status JSON (self/peers/ips/backendState/...)
-//	POST /up        -> WantRunning=true   (tray "Connect", daemon already up)
-//	POST /down      -> WantRunning=false  (tray "Disconnect"; the daemon
-//	                    KEEPS RUNNING — human ruling: Disconnect is the node
-//	                    going offline, Exit is the process going away)
-//	POST /shutdown  -> answer, then exit the process 0.5 s later (tray Exit;
-//	                    same grace as the tsnet-era handler, so a console
-//	                    window the tray spawned disappears on its own)
-//	POST /exitnode?ip=<addr>
-//	              -> select that peer as the exit node (g98#80)
-//	POST /exitnode      -> clear the selection (both mask fields set to zero)
-//	              The tray's "Exit node" flyout posts here; the OS default
-//	              route is reconciled daemon-side by exitroute9x.go.
-//
-// It binds only when the node is driver-backed (--tun=ts98), the configuration
-// the tray exists for, and a bind failure is logged, never fatal: the node
+// Binds only under --tun=ts98; a bind failure is logged, never fatal -- the
+// node must not die because a status port is taken.
 // must not die because a status port is taken.
 
 import (
@@ -171,22 +158,15 @@ type trayStatus struct {
 	Peers     []trayPeer `json:"peers"`
 }
 
-// trayPeerOf is cmd/ts98's peerOf: TailscaleIPs, NOT Addrs (Addrs are
-// endpoint AddrPorts — reading them as IPs produced a wrong answer once,
-// docs/17 §8).
-// ts98ExitSelStable (g98#106 follow-up): the selected-exit answer, kept
-// steady for the GUI. The raw per-computation value (PeerStatus.ExitNode =
-// the peer's netmap StableID == prefs.ExitNodeID) was MEASURED flipping
-// true/false every few seconds around prefs transitions on ts98-dev
-// 2026-12-18 (app-side 5 s polls catching false,false,true; the daemon's
-// own logflaky dedupe hides the transitions), while the prefs themselves
-// (ExitNodeID/ExitNodeIP) were stable throughout both runs. The prefs are
-// the user's intent, so the answer is pinned to them:
-//
-//   - prefs cleared            -> nobody is selected
-//   - a peer naturally selected -> that peer, and it updates the latch
-//   - prefs set, none natural   -> repeat the last naturally selected peer
-//
+// trayPeerOf: TailscaleIPs, NOT Addrs (Addrs are endpoint AddrPorts --
+// reading them as IPs gave a wrong answer once, docs/17 §8).
+// ts98ExitSelStable (g98#106 follow-up): the selected-exit answer is pinned
+// to the PREFS, not the raw PeerStatus.ExitNode, which measured flipping
+// every few seconds around prefs transitions while prefs stayed stable
+// (ts98-dev 2026-12-18). Prefs cleared -> nobody selected; a naturally
+// selected peer -> that peer (the latch updates); prefs set with none
+// natural -> repeat the last natural one. Returns the peer's first
+// Tailscale IP, or "".
 // Returns the selected peer's first Tailscale IP, or "".
 var (
 	ts98ExitSelMu       sync.Mutex
@@ -491,30 +471,21 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		}
 	})
 
-	// go98 (g98#91): /accounts + /logout — the GUI's Accounts tab, on the
-	// STATE-DIRECTORY account system (g98#91b, human design 2026-12-16):
-	// an "account" IS a tailscaled state directory — the default is
-	// the install dir's TS98DSTATE, extra ones are TS98ACCT\01, 02, ... Each
-	// directory holds that account's node key, prefs, and profile COMPLETELY,
-	// so switching accounts is the tray stopping this daemon and respawning it
-	// with a different --statedir — zero upstream machinery involved. (The
-	// first cut of this endpoint used upstream ListProfiles/SwitchProfile;
-	// the folder design was chosen because it never touches upstream APIs
-	// that could shift at rebase, and isolates accounts completely.)
+	// go98 (g98#91): /accounts + /logout on the state-directory account
+	// system (g98#91b): an account IS a tailscaled state directory
+	// (TS98DSTATE default, TS98ACCT\NN extras); switching = the tray
+	// respawns the daemon with a different --statedir. Zero upstream APIs
+	// by design, so a rebase never shifts account handling.
 	//
-	//   GET  /accounts         the daemon's OWN account: identity + state.
-	//   GET  /accounts?id=NN  one other account directory's identity.
-	//     Both answer one state line plus one acct line:
+	//   GET  /accounts         the daemon's own account; ?id=NN another's
+	//     answers one state line + one acct line:
 	//       state <BackendState> <haveNodeKey> <curToken>
 	//       acct  <token> <display> <email> <tailnet> <name>
-	//     The TRAY enumerates the account directories (its FindFirstFileA is
-	//     native Win32 and works on 98; the Go fork's directory open fails
-	//     with #5 — measured 2026-12-16, which is why the daemon answers per
-	//     token instead of listing the root itself). Identity comes from the
-	//     directory's own tailscaled.state (outer JSON map -> "_profiles" ->
-	//     base64 -> profile JSON); not-yet-signed-in accounts answer dashes.
-	//   POST /logout     lb.Logout for the running account; the node then sits
-	//                    in NeedsLogin and re-auths. Deleting an account's
+	//     (identity from the directory's own tailscaled.state; the TRAY
+	//     enumerates directories because the Go fork's dir open fails #5
+	//     on 98 -- measured 2026-12-16).
+	//   POST /logout     lb.Logout; NeedsLogin until re-auth. Deleting the
+	//                    folder is the guaranteed key wipe.
 	//                    folder is the guaranteed key wipe.
 	mux.HandleFunc("/accounts", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" {

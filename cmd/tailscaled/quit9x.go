@@ -5,29 +5,20 @@
 
 package main
 
-// quit9x.go — go98-patch: answer the session-end query so a reboot never
+// quit9x.go -- go98-patch: answer the session-end query so a reboot never
 // hangs on this process.
 //
-// WHY. A console program on 9x gets no CTRL_SHUTDOWN_EVENT (KB 130717) — the
-// only channel is WM_QUERYENDSESSION to a top-level window — so a daemon that
-// does not listen is the "this program is not responding / you must quit this
-// program" dialog chain every restart of this project has produced. quit98
-// (internal/quit98, moved here from the ts98 repo, MIT) installs the hidden
-// window, answers TRUE immediately so no other process's shutdown is held up,
-// and exits the daemon within a grace period whether or not cleanup finishes.
+// A 9x console program gets no CTRL_SHUTDOWN_EVENT (KB 130717); quit98's
+// hidden window answers WM_QUERYENDSESSION TRUE immediately and exits within
+// a grace period whether or not cleanup finishes. The daemon has no goodbye
+// to send (the control plane learns by absence), so OnQuit only logs; exit
+// code 0 because a 9x DOS box closes on the PIF flag, not the code.
 //
-// The daemon has no polite "goodbye" to send (there is no offline ping on the
-// wire; the control plane learns we are gone by absence), so OnQuit only
-// logs. Exit code 0: measured — a 9x DOS box closes on the PIF flag, not the
-// code (internal/quit98's watchdog comment).
-//
-// OBSERVABILITY (g98#55): the daemon's console is usually HIDDEN (the tray
-// spawns it), so everything quit98 says used to be invisible — and after the
-// first field failure (ts98-se-2 and the ME node hit the "must quit" dialog
-// on reboots, human 2026-12-14) there was no way to tell whether the window
-// was ever created. Every line therefore goes to the install Logs dir's
-// TS98DQUIT.LOG as
-// well as the console: open-write-close per line (no O_APPEND — broken on 9x,
+// OBSERVABILITY (g98#55): the console is usually hidden, so every line also
+// goes to Logs\TS98DQUIT.LOG (open-write-close per line; no O_APPEND on 9x).
+// After the first field failure (2026-12-14: two nodes hit the "must quit"
+// dialog) there was no way to tell whether the window was ever created --
+// that is what this log answers.
 // rules.md §10), single writer, append-by-seek.
 
 import (

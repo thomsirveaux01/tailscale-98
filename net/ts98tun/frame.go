@@ -1,45 +1,21 @@
 // Copyright (c) 2026 Andrew Cunningham. MIT licensed -- see LICENSE.
 // SPDX-License-Identifier: MIT
 
-// Package ts98tun is a tun.Device backed by our own NDIS 5.0 miniport, so a
-// Tailscale engine reads and writes IP packets through \\.\Ts98Miniport instead
-// of an OS tunnel adapter.
+// Package ts98tun: a tun.Device backed by our NDIS 5.0 miniport, so a
+// Tailscale engine reads and writes IP packets through \\.\Ts98Miniport.
+// go98-patch: lives here (moved from the ts98 repo, 2026-12-14) for
+// cmd/tailscaled --tun=ts98; MIT header kept, fork licence unchanged
+// (WIN9X.md). This file holds the driver ABI and frame logic, free of
+// Windows calls so it unit-tests on the build machine; the device itself is
+// dev_windows.go.
 //
-// go98-patch: this package lives here (moved from the ts98 repo, 2026-12-14)
-// so cmd/tailscaled can consume it behind --tun=ts98; the tsnet-era client
-// consumed the same device from the ts98 side before that. The files keep
-// their MIT header: the fork's BSD-3 licence is unchanged and this package is
-// separately licensed (noted in WIN9X.md).
-//
-// This file holds the driver ABI and the frame logic, deliberately free of
-// Windows calls so it compiles and unit-tests on the build machine. The device
-// itself is dev_windows.go.
-//
-// # WHY THIS PACKAGE EXISTS
-//
-// tsnet.Server has a Tun tun.Device field ("must be set before calling Start",
-// tsnet/tsnet.go:358). With it set, tsnet does not build its fake TUN, and
-// netstack keeps ProcessLocalIPs/ProcessSubnets FALSE with
-// CheckLocalTransportEndpoints TRUE (tsnet/tsnet.go:954): tunnel packets with
-// no gVisor endpoint are written to OUR device, and packets we read from it are
-// routed out to peers as usual. That is the tailscaled-shaped data path, with
-// no fork. This package is that device.
-//
-// # WHAT IS NOT IN THE INTERFACE, AND WHY IT MATTERS
-//
-// tun.Device moves IP packets. The driver moves ETHERNET FRAMES. Everything
-// between those two shapes is the client contract, and each piece of it is
-// measured, not assumed (docs/20 §10.12, §10.13, §10.20):
-//
-//   - An inbound IP packet must be wrapped in an Ethernet header whose
-//     destination is OUR station MAC. A unicast-IP frame with a broadcast L2
-//     destination is discarded before IP input, so this is not cosmetic.
-//   - The stack emits no IPv4 frame at all to a peer it has no MAC for; it
-//     emits an ARP REQUEST instead. So the client injects an ARP reply per
-//     peer — and only the CANNED mode-12 inject populates the cache. A
-//     hand-built raw ARP reply does NOT (docs/20 §10.20), which is why
-//     AddPeer goes through INJECT_V2 and not INJECT_RAW.
-//   - Frames under 60 bytes are rejected by the driver (and are runts on real
+// tun.Device moves IP packets; the driver moves ETHERNET FRAMES. Everything
+// between is measured client contract (docs/20 §10.12/§10.13/§10.20):
+// inbound IP must carry OUR station MAC as the L2 destination (broadcast-L2
+// unicast is discarded before IP input); 98 emits no IPv4 frame to a peer it
+// has no MAC for, and only the CANNED mode-12 inject populates the ARP cache
+// (a hand-built raw reply does not), so AddPeer goes through INJECT_V2;
+// sub-60-byte frames are runts and get padded.
 //     hardware), so short packets get padded.
 package ts98tun
 

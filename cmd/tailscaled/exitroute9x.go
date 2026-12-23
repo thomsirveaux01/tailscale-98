@@ -5,48 +5,30 @@
 
 package main
 
-// exitroute9x.go — go98-patch (g98#80): keep the OS default route in step
+// exitroute9x.go -- go98-patch (g98#80): keep the OS default route in step
 // with the exit-node preference.
 //
-// WHY. "The node is truly on the tailnet" with an exit node selected means
-// the machine's default route must point AT OUR ADAPTER, so ordinary traffic
-// enters the tunnel and rides to the exit node (guest-verified 2026-12-15:
-// ping 8.8.8.8 3/3 TTL=118 with the default route swapped by hand). And when
-// the selection is cleared — or the node goes offline — the default route
-// must go back to the physical gateway or the machine's internet is
-// blackholed. On 98 there is no daemon-friendly persistence for either: the
-// default gateway is a per-NetTrans registry value applied at bind time only,
-// so the pump reconciles at runtime instead — every 30 s it compares the
-// desired gateway with `route print` and applies delete+add on drift
-// (98's route.exe has no `change`; delete+add is the verified sequence).
+// With an exit node selected the default route must point AT OUR ADAPTER (or
+// traffic never enters the tunnel); cleared or offline it must return to the
+// physical gateway or the internet is blackholed. 98 has no daemon-friendly
+// persistence (the gateway is a per-NetTrans registry value read at bind
+// time), so a 30 s pump compares desired vs `route print` and applies
+// delete+add on drift (98's route.exe has no `change`).
 //
-// Desired gateway:
-//   - OUR tailnet IPv4 when the node is Running and prefs select an exit
-//     node. Our own IP works as the next hop because the miniport answers
-//     ARP for any unicast (g98#78), and it is stable across exit-node
-//     changes — swapping exits never touches the route.
-//   - the physical gateway otherwise, INCLUDING while the node is Stopped:
-//     tray "Disconnect" must not take the machine's internet with it.
+// Desired: our tailnet IPv4 while Running with an exit selected (the miniport
+// answers ARP for our own IP, g98#78, so swapping exits never touches the
+// route); the physical gateway otherwise INCLUDING while Stopped -- tray
+// Disconnect must not take the machine's internet with it.
 //
-// Physical-gateway capture: `route print`'s "Persistent Routes:" section
-// lists the 0.0.0.0 persistent default — that is how the 98 GUI stores the
-// NetTrans DefaultGateway — so it survives our runtime edits and is the
-// preferred source. Fallback: the "Active Routes:" default, but ONLY while it
-// does not point at our own IP (a daemon restart with a swapped route still
-// in place would otherwise record our IP as the physical gateway). Two further
-// fallbacks cover the stale-swap restart (measured 2026-12-16): the most-used
-// non-tunnel next hop in the active table — the carve-out signature a swap
-// leaves behind when its /32s outlive the daemon — then any non-tunnel
-// "Default Gateway" value in `ipconfig /all`. If none is found the pump stays
-// inert and logs once.
+// Physical-gateway sources, in order: the "Persistent Routes:" 0.0.0.0 entry
+// (how the 98 GUI stores NetTrans DefaultGateway; survives runtime edits);
+// the "Active Routes:" default when it does not point at our own IP; the
+// most-used non-tunnel next hop; any non-tunnel ipconfig "Default Gateway".
+// None found -> the pump stays inert and logs once.
 //
-// DNS under the swap, measured 2026-12-15 (ts98-dev): name resolution keeps
-// working while the tunnel owns the default route, because the SLiRP resolver
-// (10.0.2.3) sits on the physical adapter's own subnet and the on-link subnet
-// route outranks the default route — queries never enter the tunnel. The
-// control-plane IP is additionally carved out, and a ping to it during a swap
-// confirmed the direct path (guest-verified: 1/1 reply while swapped). The
-// exit path was confirmed in the same window (ping 8.8.8.8 3/3 TTL=118 via
+// DNS keeps working under the swap (measured 2026-12-15): the SLiRP resolver
+// sits on the physical subnet and the on-link route outranks the default;
+// the control-plane IP is carved out and verified direct during a swap.
 // the exit). Per-adapter DNS on 98 remains unmeasured (to-do X1).
 
 import (
@@ -138,14 +120,13 @@ type exitRoute struct {
 	// installed; dnsCache memoizes infrastructure hostname lookups.
 	carved   map[netip.Addr]bool
 	dnsCache map[string]dnsCacheEnt
-	// dnsSeen is the union of every DNS-resolved infrastructure address seen
-	// this process lifetime. The control plane's DNS answers rotate which
-	// subset of its address pool they return (measured 2026-12-21 on
-	// win2k-ts98: three queries, three different 8-address subsets, 14
-	// distinct addresses total), so a carve set that only holds the LATEST
-	// resolution can never cover what the next dial picks. DNS-derived carves
-	// are therefore cumulative: a stale /32 to retired infrastructure is
-	// harmless, a missing one costs the login. Netmap-derived addresses
+	// dnsSeen: cumulative union of DNS-resolved infrastructure addresses. The
+	// control plane's DNS rotates which pool subset it returns (measured
+	// 2026-12-21: three queries, three subsets, 14 distinct addresses), so a
+	// carve set from only the latest resolution can never cover the next
+	// dial; a stale /32 is harmless, a missing one costs the login.
+	// Netmap-derived addresses stay current-only -- the netmap is
+	// authoritative.
 	// (peer endpoints) stay current-only — the netmap is authoritative.
 	dnsSeen map[netip.Addr]bool
 
@@ -207,16 +188,11 @@ func routePrintGws() (persistent, active netip.Addr, err error) {
 	return persistent, active, nil
 }
 
-// ipconfigGateway runs `ipconfig /all` and returns the first "Default
-// Gateway" value that is not inside the tunnel range. This is a last-resort
-// physical-gateway source, used when the route table itself points at our own
-// tailnet IP. 98's ipconfig prints one "Default Gateway" line per adapter
-// with a value only where the NetTrans DefaultGateway is set — and our own
-// adapter can carry our tailnet IP there (measured 2026-12-16 on ts98-dev:
-// the ts98 adapter listed 100.111.213.41 as its gateway, so first-non-empty
-// is NOT necessarily physical), which is why the tunnel-range check happens
-// per-line here rather than once on the result. Known caveat: multi-adapter
-// lineups are the parked netconf-identity problem (to-do X2) — same class,
+// ipconfigGateway: the first "Default Gateway" line NOT inside the tunnel
+// range -- the last-resort physical-gateway source. 98 prints one line per
+// adapter and our own adapter can carry our tailnet IP there (measured
+// 2026-12-16: the ts98 adapter listed 100.111.213.41), so the tunnel-range
+// check is per-line, not once on the result.
 // not worse.
 func ipconfigGateway() (netip.Addr, error) {
 	// The exit status is deliberately ignored: 9x tools return nonzero for
@@ -301,18 +277,13 @@ func isTailnetIP(a netip.Addr) bool {
 	return a.IsValid() && tailnetPrefix.Contains(a)
 }
 
-// routeSetDefault swaps the default route to gw. The delete is expected to
-// fail when no default route exists (a 98 route.exe prints its error);
-// that is not treated as fatal — the add is what matters. Success is judged
-// by the exit status alone: the human-verified manual sequence (2026-12-15)
-// did not record route.exe's success text, and a strict text check would
-// turn a working apply into a 30 s retry loop.
-//
-// NT gets its own sequence (g98#104): W2K's route.exe exit status does not
-// mean what 98's does — measured 2026-12-20 on win2k-ts98, it exits 0 for an
-// add it silently ignored, and it rejects an off-link gateway with exit 176
-// AFTER a preceding delete has already removed the working default. So the
-// 9x delete-then-add shape is destructive-if-the-add-fails there; see
+// routeSetDefault swaps the default route to gw. A failing delete (no
+// default route yet) is not fatal; success is judged by exit status alone --
+// a strict text check would turn a working apply into a 30 s retry loop (the
+// human-verified 2026-12-15 sequence recorded no success text). NT gets
+// routeSetDefaultNT (g98#104): W2K's route.exe exits 0 for an add it ignored
+// and exits 176 AFTER deleting the working default, so delete-then-add is
+// destructive there (measured 2026-12-20).
 // routeSetDefaultNT.
 func routeSetDefault(gw netip.Addr) error {
 	if ts98IsNT {
@@ -487,20 +458,13 @@ func (e *exitRoute) ntAdapterReady(ourIP netip.Addr, logf logger.Logf) bool {
 	return true
 }
 
-// ts98NTAdapterIPTick keeps the ts98 adapter holding the node's current
-// tailnet IPv4 on NT, unconditionally. (ntAdapterReady above only guarantees
-// the address ahead of an exit-route swap; with no exit node selected on W2K
-// nothing else wrote it — on 9x that write is t98setup's netconf pass, which
-// fails on NT by design.)
-//
-// WHY. Measured 2026-12-21 (win2k-ts98, after a state-wipe re-auth): the new
-// node identity got a new address while the adapter still held the previous
-// session's static IP. W2K's conflict detection then fired — "IP address
-// conflict" system dialog — because a live tailnet peer answered for the
-// address the adapter was still claiming, and the VM's own NetBIOS
-// broadcasts from the stale address rode the tunnel as if from that peer.
-// The tick makes the NT adapter follow the node, the NT equivalent of the
-// 9x install-time netconf write. ntEnsureAdapterIP is idempotent, so overlap
+// ts98NTAdapterIPTick keeps the NT adapter holding the node's current
+// tailnet IPv4 unconditionally -- with no exit node selected on W2K nothing
+// else wrote it (on 9x that write is t98repair's netconf pass, which fails
+// on NT by design). Measured 2026-12-21 (win2k-ts98, post-re-auth): the
+// stale static IP tripped W2K's conflict-detection dialog when a live peer
+// answered for it. ntEnsureAdapterIP is idempotent, so overlap with the
+// swap's readiness check converges harmlessly.
 // with the swap's readiness check converges on the same address harmlessly.
 var (
 	ntIPCheckedAt time.Time
@@ -721,20 +685,12 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 
 const carveDNSCache = 2 * time.Minute
 
-// resolveIPs4 caches IPv4 lookups (including failures) for carveDNSCache so a
-// 30 s tick does not hammer DNS. The system resolver is reached over the
-// physical adapter's on-link subnet, so this works even while the tunnel owns
-// the default route.
-//
-// force bypasses the cache read (the fresh answer is still cached). It exists
-// because the control plane's DNS answers ROTATE: measured 2026-12-20 on
-// win2k-ts98, controlplane.tailscale.com returned a different subset of its
-// 192.200.0.x pool across queries, and a carve set built from one cached
-// resolution missed the addresses a later dial picked — with the default
-// route swapped, those dials rode into the tunnel and the node lost its login
-// ("fetch control key ... context deadline exceeded"). Callers force a
-// resolution whenever the node is offline while swapped: that state is the
-// only one where a carve gap is fatal, so it is the only one that pays for
+// resolveIPs4 caches IPv4 lookups (failures included) for carveDNSCache so
+// a 30 s tick does not hammer DNS. force bypasses the cache read because the
+// control plane's DNS answers ROTATE (measured 2026-12-20): a carve set from
+// one cached resolution missed later dials, which rode into the tunnel and
+// cost the node its login. Callers force while the node is offline-while-
+// swapped -- the only state where a carve gap is fatal.
 // the extra lookups.
 func (e *exitRoute) resolveIPs4(host string, force bool, logf logger.Logf) []netip.Addr {
 	if !force {

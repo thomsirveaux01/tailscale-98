@@ -35,49 +35,32 @@ const (
 	openExisting = 3
 )
 
-// DefaultBuildTag is the driver this client was written against — 'TSH8'.
-// Refusing to run against a different tag is deliberate: the probe that read a
-// stale tag lost a whole guest cycle to a false "INVALID" (docs/20 §10.17), and
-// the same trap is one flag away here.
-//
-// TSH6 is the build where the tag became a real contract rather than a
-// formality: the client now calls GET_MAC, which does not exist before it, so an
-// old driver would fail the call rather than merely differ in behaviour. Client
-// and driver ship together.
-//
-// TSH7 is TSH6 with one call removed: the driver no longer frees the buffer
-// NdisReadNetworkAddress handed it, because NdisCloseConfiguration already
-// frees it (docs/20 §11.7). That is a bug fix, not an interface change — same
-// ioctls, same structs, same tag-sized contract. The tag still moves, and only
-// so a guest can PROVE which .sys it is running: TSH6 was the first build to
-// crash the machine at boot, and "is the fixed driver actually loaded?" must be
+// DefaultBuildTag is the driver contract -- 'TSH8'. Refusing a mismatched
+// tag is deliberate: a stale-tag probe cost a whole guest cycle to a false
+// "INVALID" (docs/20 §10.17). Since TSH6 the tag is load-bearing (GET_MAC
+// does not exist before it); TSH7 was a bug fix (the driver freed a buffer
+// NdisCloseConfiguration already frees, docs/20 §11.7) whose tag bump exists
+// so a guest can PROVE which .sys is loaded from the log, not a file
+// timestamp.
 // answerable from the log rather than inferred from a file timestamp.
 const DefaultBuildTag = 0x54534838
 
-// DefaultMTU is the tunnel MTU reported to tsnet, and the same number the
-// driver advertises as TS98_MTU (ts98-driver/ts98min.c). g98#43 made the two
-// agree; before that the driver answered OID_GEN_MAXIMUM_FRAME_SIZE with 1500
-// while the tunnel was 1400, so 98 could hand the miniport a frame the tunnel
-// had nowhere to put. Counts.TxTooBig was the counter that would have shown it.
-//
-// Why 1400 and not 1500: a WireGuard datagram carrying a 1500-byte IP packet is
-// ~1580 bytes on the link, which SLiRP cannot carry, and a real tailscaled uses
-// ~1280. Nothing was observably lost while the two disagreed (UDP 64..2000 went
+// DefaultMTU matches the driver's TS98_MTU (g98#43 made the two agree;
+// before that OID_GEN_MAXIMUM_FRAME_SIZE said 1500 while the tunnel was
+// 1400, so 98 could hand the miniport a frame with nowhere to put it). 1400
+// not 1500: a WireGuard datagram on a 1500-byte packet is ~1580 on the link,
+// which SLiRP cannot carry. Correctness fix, not a bug fix -- nothing was
+// observably lost while they disagreed.
 // through both ways), so g98#43 is a correctness fix, not a bug fix.
 const DefaultMTU = 1400
 
-// DefaultPollInterval is how long Read waits when the driver's delivery ring is
-// empty. It is not a latency setting for a loaded tunnel: when a frame is
-// waiting, READ_FRAME returns it immediately and the loop never sleeps, so this
-// only prices the first frame after a quiet period.
-//
-// The driver documents 10 ms as the expected poll period (ts98min.c, the
-// TS98_IOC_READ_FRAME comment: "the caller sleeps ~10 ms and asks again"). The
-// 2 ms in an earlier draft was an unmeasured guess; on one 300 MHz core it buys
-// 8 ms of responsiveness with 5x the IOCTL traffic, and every poll is a
-// buffered IOCTL that memsets a 1568-byte system buffer in the kernel. 5 ms
-// splits the difference without pretending it was measured. The real fix is a
-// pending-IRP read with a cancel routine, which the driver deliberately does not
+// DefaultPollInterval prices only the FIRST frame after a quiet period --
+// READ_FRAME returns immediately when a frame waits. The driver documents
+// 10 ms as the expected poll period (ts98min.c TS98_IOC_READ_FRAME); the
+// earlier 2 ms guess bought 8 ms of responsiveness with 5x the (buffered,
+// 1568-byte kernel memset) IOCTL traffic. 5 ms splits the difference
+// unmeasured-on-purpose. The real fix is a pending-IRP read with a cancel
+// routine, which the driver deliberately lacks for now.
 // have yet.
 const DefaultPollInterval = 5 * time.Millisecond
 
@@ -324,17 +307,13 @@ func (d *Device) Name() (string, error) { return "ts98-miniport", nil }
 
 func (d *Device) Events() <-chan tun.Event { return d.ev }
 
-// Read blocks until the stack has sent an IPv4 frame, then hands it up.
-//
-// It must NOT return (0, nil) to mean "nothing yet". tstun's wrapperQueue.Read
-// loops `for n == 0 && err == nil` (net/tstun/wrap.go:886) and calls straight
-// back into us, so an empty success is a CPU-spinning recursion on a machine
-// with one 300 MHz core. So: block here, sleep only when the ring is empty, and
-// return io.EOF only on close.
-//
-// Non-IPv4 frames are handled here rather than passed up. ARP is the client's
-// job, not tsnet's: an ARP REQUEST from the stack for a peer we know is
-// answered with a canned reply, which is the reactive half of keeping the ARP
+// Read blocks until the stack has sent an IPv4 frame. It must NOT return
+// (0, nil) for "nothing yet": tstun's wrapperQueue.Read loops on
+// n==0 && err==nil and calls straight back in (net/tstun/wrap.go:886), so an
+// empty success is CPU-spinning recursion on one 300 MHz core. io.EOF only on
+// close. Non-IPv4 frames are handled here, not passed up: ARP REQUESTs for
+// known peers get canned replies -- the reactive half of keeping the ARP
+// cache populated.
 // cache populated.
 func (d *Device) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 	if len(packets) < 1 {
@@ -440,21 +419,15 @@ func (d *Device) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 	}
 }
 
-// Write hands each packet to the driver as a complete Ethernet frame.
-//
-// The header is not decoration. Destination MUST be the station MAC the driver
-// reports (adopted at Open, so "our MAC" and "the MAC on this frame" cannot
-// drift apart): a frame
-// carrying a unicast IP destination that arrives with a broadcast L2
-// destination is discarded before IP input on this stack (docs/20 §10.12), and
-// a real peer never sends one, so the tunnel must not either. The source is the
-// driver's fixed PeerMAC because that is the address the canned ARP reply
-// announces — the ARP entry and the frames have to agree.
-//
-// Packets that are not IPv4, and packets too big for the tunnel, are dropped
-// and counted rather than returned as an error: a permanent policy drop must not
-// make WireGuard tear the device down and retry forever. The caller ignores the
-// count and only checks the error (wireguard-go device/receive.go:567), so
+// Write hands each packet to the driver as a complete Ethernet frame. The
+// header is not decoration: the destination MUST be the station MAC the
+// driver reports (adopted at Open so the two cannot drift) -- a unicast-IP
+// frame with a broadcast L2 destination is discarded before IP input (docs/20
+// §10.12) -- and the source is the driver's fixed PeerMAC because that is
+// what the canned ARP reply announces; the entry and the frames must agree.
+// Non-IPv4 and oversized packets are dropped and COUNTED, not errored: a
+// policy drop must not make WireGuard tear down and retry forever, and the
+// caller only checks the error (wireguard-go device/receive.go:567).
 // counting is the only channel that reaches anyone.
 func (d *Device) Write(bufs [][]byte, offset int) (int, error) {
 	for _, b := range bufs {
@@ -661,14 +634,12 @@ func (d *Device) addPeer(ip netip.Addr) error {
 	return nil
 }
 
-// answerARP replies to the stack's ARP REQUEST for any unicast IPv4 target,
-// peer or not. A TUN-shaped adapter is a gateway for whatever the OS routes at
-// it: the 98 stack only ARPs on this interface for destinations whose route
-// names it, so answering every unicast who-has is what lets an exit-node route
-// (or any route pointing here) deliver frames to the tunnel — the engine then
-// decides peer-vs-forward-vs-drop. Non-peer answers are counted (ArpForeign)
-// and logged once per address, so "something is routing at us" stays visible
-// instead of hiding inside the peer traffic. Broadcast/multicast targets and
+// answerARP replies to any unicast IPv4 who-has, peer or not: a TUN-shaped
+// adapter is a gateway for whatever the OS routes at it, so answering every
+// unicast is what lets an exit-node route deliver frames to the tunnel --
+// the engine then decides peer-vs-forward-vs-drop. Non-peer answers are
+// counted (ArpForeign) and logged once per address. Broadcast/multicast
+// targets and our own address are never answered.
 // our own address are never answered.
 func (d *Device) answerARP(target netip.Addr) {
 	target = target.Unmap()
@@ -779,15 +750,12 @@ func (d *Device) Diag() string {
 		return fmt.Sprintf("ts98tun client: rx=%d tx=%d arp=%d rxgap=%d rxbig=%d txnotip4=%d txbig=%d txerr=%d (driver stats: %v)",
 			c.Rx, c.Tx, c.ARP, c.RxGap, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr, err)
 	}
-	// The raw-inject counters ride on the SAME line as everything else, on
-	// purpose. The 2026-12-10 concurrent-traffic loss (inbound datagrams vanish
-	// while the guest is also transmitting) could not be attributed with the
-	// counters we were printing: client tx and driver indicated both rose by the
-	// full frame count while the application received a third of the datagrams.
-	// Two suspects survive that measurement -- INJECT_RAW refusing a slot because
-	// every raw slot is still Queued, which shows up ONLY as RawBusy/RawRejected,
-	// and the frame reaching the stack and being dropped inside it. Reading the
-	// first one needs these numbers, and a counter reachable only through a
+	// Raw-inject counters ride on the SAME line as everything else on
+	// purpose: the 2026-12-10 concurrent-traffic loss could not be attributed
+	// with the counters then printed. Two suspects survive -- INJECT_RAW
+	// refusing a slot (visible ONLY as RawBusy/RawRejected) and in-stack
+	// drops -- and a counter reachable only through a separate probe is not
+	// there when the run happens.
 	// separate probe is a counter that is not there when the run happens.
 	rs, rerr := d.RawStats()
 	if rerr != nil {
@@ -902,14 +870,11 @@ func createFile(path string) (uintptr, error) {
 	if err != nil {
 		return 0, err
 	}
-	// CreateFileA takes SEVEN arguments. An earlier draft passed eight — an
-	// extra 0 between lpSecurityAttributes and dwCreationDisposition — which
-	// put dwCreationDisposition = 0 (not a valid value) in slot 5 and moved
-	// OPEN_EXISTING into dwFlagsAndAttributes. On Win98 that answers
-	// ERROR_FILE_NOT_FOUND, so the client reported "the driver is not loaded"
-	// about a driver that was demonstrably loaded and answering OID queries
-	// (ipconfig showed the adapter up with our MAC and 10.99.0.1). A wrong
-	// argument count does not fail to compile, does not fail to link, and does
+	// CreateFileA takes SEVEN arguments; an earlier draft passed eight,
+	// shifting OPEN_EXISTING into dwFlagsAndAttributes, and Win98 answered
+	// ERROR_FILE_NOT_FOUND -- "the driver is not loaded" about a driver that
+	// was up and answering OID queries. A wrong argument count neither fails
+	// to compile nor fails safely; count against the prototype.
 	// not fail safely. Count them against the prototype, not against each other.
 	r0, _, e1 := syscall.SyscallN(pCreateFileA.Addr(),
 		uintptr(unsafe.Pointer(b)),        // lpFileName

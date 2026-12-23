@@ -5,33 +5,22 @@
 
 package main
 
-// tun9x.go — go98-patch: --tun=ts98, the driver-backed data path.
+// tun9x.go -- go98-patch: --tun=ts98, the driver-backed data path.
 //
-// The engine's Tun is any tun.Device (wgengine wraps it with tstun.Wrap,
-// userspace.go), so our NDIS miniport device — net/ts98tun, moved here from
-// the ts98 repo so this command can consume it — plugs in exactly where the
-// tsnet-era client put it. Same device, same driver contract (build tag,
-// MTU 1400, GET_MAC), same failure philosophy as cmd/ts98: if the device
-// cannot open, tailscaled fails loudly rather than running a node that looks
-// connected and carries nothing.
+// The NDIS miniport device (net/ts98tun) plugs into the engine's Tun where
+// the tsnet-era client put it; if the device cannot open, tailscaled fails
+// loudly rather than running a node that looks connected and carries nothing.
 //
-// What is deliberately NOT configured, and why:
+// Deliberately NOT configured: router.New (98 has no route-metric registry;
+// the tailnet is on-link via the /10 mask already on the adapter);
+// dns.NewOSConfigurator (guest DNS comes from SLiRP; the acceptance bar is
+// peer-to-peer tailnet-IP traffic); onlyNetstack (ordinary traffic keeps the
+// OS stack; only engine I/O touches the device).
 //
-//   - No router.New: 98 has no route-metric registry, the tailnet is on-link
-//     through the /10 mask already on the adapter (the ts98 setup writes it),
-//     and there is nothing for an OS router to do here.
-//   - No dns.NewOSConfigurator: DNS for the guest comes from SLiRP as usual;
-//     the tunnel carries the tailnet's direct-IP traffic, which is the
-//     acceptance bar (a game connecting peer-to-peer by tailnet IP).
-//   - onlyNetstack stays false: ordinary traffic keeps using the OS stack
-//     (SLiRP default route); only the engine's tunnel I/O touches the device.
-//
-// ts98Pump reproduces the load-bearing half of the tsnet-era tunPump
-// (cmd/ts98): Windows 98 emits no IPv4 frame to a peer it has no MAC for, and
-// 98 expires ARP entries, so the driver's canned mode-12 injection must be
-// refreshed for every peer for the lifetime of the node. It also hands the
-// device our own address (the device answers ARP for us only once it knows
-// it) and prints the tunnel counters — on this guest a log line is the only
+// ts98Pump refreshes the driver's canned mode-12 ARP injection per peer for
+// the node's lifetime -- 98 emits no IPv4 frame to a peer it has no MAC for
+// and expires ARP entries -- hands the device our own address, and prints
+// tunnel counters (on this guest a log line is the only instrument).
 // instrument, and a quietly-dropping tunnel must show it in a number.
 
 import (
