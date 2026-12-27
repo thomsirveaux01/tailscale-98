@@ -144,7 +144,7 @@ func validFilenameRune(r rune) bool {
 		// sent.
 		return false
 	}
-	// go98 (g98#61): Win9x rejects two more classes, measured on ts98-dev
+	// go98 (g98#61): Win9x rejects two more classes, measured on the Win98 guest
 	// 2026-12-14 — and both surface as a confusing "winapi error #2"
 	// (ERROR_FILE_NOT_FOUND) deep in CreateFile/MoveFileA rather than as a
 	// validation error, because FAT + the ANSI code page simply cannot carry

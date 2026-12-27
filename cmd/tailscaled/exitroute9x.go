@@ -223,7 +223,7 @@ func ipconfigGateway() (netip.Addr, error) {
 // This is the stale-swap signature: a restart onto a swapped default still
 // carries the swap's carve-outs — /32s pinned to the physical gateway — and
 // they name it even when the default itself points at the tunnel (measured
-// 2026-12-16: on ts98-dev the ~30 infrastructure /32s via 10.0.2.2 were the
+// 2026-12-16: on the Win98 guest the ~30 infrastructure /32s via 10.0.2.2 were the
 // only visible source of the physical gateway; ipconfig showed none).
 func routeScanGW() netip.Addr {
 	out, err := ts98Exec("route.exe", "print").Output()
@@ -346,7 +346,7 @@ type ntAdapter struct {
 // connection name in the section header ("Ethernet adapter Local Area
 // Connection 2:" — unlike 98's, whose redirected output prints empty
 // headers), and the Description line names our INF's DeviceDesc, so one
-// parse yields the netsh target (measured 2026-12-20 on win2k-ts98).
+// parse yields the netsh target (measured 2026-12-20 on the Win2K guest).
 func ts98NTAdapter() (ntAdapter, error) {
 	out, _ := ts98Exec("ipconfig.exe", "/all").Output()
 	var (
@@ -461,7 +461,7 @@ func (e *exitRoute) ntAdapterReady(ourIP netip.Addr, logf logger.Logf) bool {
 // ts98NTAdapterIPTick keeps the NT adapter holding the node's current
 // tailnet IPv4 unconditionally -- with no exit node selected on W2K nothing
 // else wrote it (on 9x that write is t98repair's netconf pass, which fails
-// on NT by design). Measured 2026-12-21 (win2k-ts98, post-re-auth): the
+// on NT by design). Measured 2026-12-21 (the Win2K guest, post-re-auth): the
 // stale static IP tripped W2K's conflict-detection dialog when a live peer
 // answered for it. ntEnsureAdapterIP is idempotent, so overlap with the
 // swap's readiness check converges harmlessly.
@@ -831,7 +831,7 @@ func routeAddHost(ip, gw netip.Addr) error {
 }
 
 // routeDelHost deletes by destination alone; 98 accepts that for a /32
-// (verified on ts98-dev 2026-12-15).
+// (verified on the Win98 guest 2026-12-15).
 func routeDelHost(ip netip.Addr) error {
 	_, err := ts98Exec("route.exe", "delete", ip.String()).CombinedOutput()
 	return err

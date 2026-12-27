@@ -6,7 +6,7 @@ package ipnlocal
 // BackgroundProfileResolvers is empty there — and an empty resolver list
 // makes the "best profile" resolution land on the EMPTY profile, which
 // disconnects Tailscale whenever a LocalAPI client disconnects. Measured on
-// ts98-dev: a single T98CLI invocation stopped a Running node
+// the Win98 guest: a single T98CLI invocation stopped a Running node
 // ("client disconnected (): disconnecting Tailscale"), and the follow-up
 // `up` hit a NeedsLogin backend and regenerated the node key. The tray never
 // hit it because it polls our own 41112 API, not the LocalAPI — which is why

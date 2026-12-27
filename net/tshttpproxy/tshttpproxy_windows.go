@@ -302,7 +302,7 @@ var getProxyForURLOpts = sync.OnceValue(func() *winHTTPAutoProxyOptions {
 	// GetProxyForURL with ERROR_INVALID_PARAMETER if it is set.
 	// Find() == nil means the export IS present (Win10+); on W2K it errors
 	// and the wingoes call is skipped. (A != nil flip was tried and measured
-	// 2026-12-19 on win2k-ts98: it panicked here — do not re-flip.)
+	// 2026-12-19 on the Win2K guest: it panicked here — do not re-flip.)
 	if syscall.NewLazyDLL("ntdll.dll").NewProc("RtlGetNtVersionNumbers").Find() == nil &&
 		wingoes.IsWin10BuildOrGreater(wingoes.Win10Build1703) {
 		opts.DwFlags |= winHTTP_AUTOPROXY_ALLOW_AUTOCONFIG

@@ -63,7 +63,7 @@ func ts98QuitListen(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		// g98#109: before the process goes, stop the exit-route pump and
 		// clear any in-flight route/ipconfig child — an orphaned route.exe
 		// console is the "you must quit this program" chain on shutdown
-		// (measured on ts98-dev with an exit node selected). 2.5 s fits
+		// (measured on the Win98 guest with an exit node selected). 2.5 s fits
 		// inside the 3 s grace below.
 		OnQuit: func() { ts98ReapChildren(logf, 2500*time.Millisecond) },
 		Grace:  3 * time.Second,

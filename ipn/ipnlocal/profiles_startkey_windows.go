@@ -20,7 +20,7 @@ import (
 // go98-patch: this fork runs tailscaled as the always-on client on Win9x.
 // There is no multi-user model and our CLI never sets ForceDaemon, so reading
 // ServerModeStartKey orphaned the saved profile on every restart (measured on
-// ts98-dev: node auths, the store gains a healthy profile plus
+// the Win98 guest: node auths, the store gains a healthy profile plus
 // _current-profile, the next boot reports NeedsLogin, and each new `up` mints
 // a new node). 9x is single-user, so the key the code already maintains under
 // CurrentProfileStateKey ("_current-profile", rewritten by

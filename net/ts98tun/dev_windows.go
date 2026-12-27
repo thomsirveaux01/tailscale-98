@@ -592,7 +592,7 @@ func (d *Device) addPeer(ip netip.Addr) error {
 		// Not an error worth tearing the tunnel over: it means a peer appeared
 		// before Up() finished reporting our address. The next SyncPeers will
 		// get it. (The Is4 check MUST precede As4: As4 on a zero Addr panics —
-		// measured on ts98-dev 2026-12-15, a startup ARP hitting this path with
+		// measured on the Win98 guest 2026-12-15, a startup ARP hitting this path with
 		// ourIP still zero killed the daemon with "As4 called on IP zero value".)
 		return errNoOurIP
 	}

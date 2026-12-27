@@ -163,7 +163,7 @@ type trayStatus struct {
 // ts98ExitSelStable (g98#106 follow-up): the selected-exit answer is pinned
 // to the PREFS, not the raw PeerStatus.ExitNode, which measured flipping
 // every few seconds around prefs transitions while prefs stayed stable
-// (ts98-dev 2026-12-18). Prefs cleared -> nobody selected; a naturally
+// (the Win98 guest 2026-12-18). Prefs cleared -> nobody selected; a naturally
 // selected peer -> that peer (the latch updates); prefs set with none
 // natural -> repeat the last natural one. Returns the peer's first
 // Tailscale IP, or "".
@@ -182,7 +182,7 @@ func ts98ExitSelStable(lb *ipnlocal.LocalBackend, peers []*ipnstate.PeerStatus, 
 	out := ts98ExitSelLatch
 	if !prefSet {
 		/* Clear-side hysteresis: a prefs read was MEASURED dropping the exit
-		 * fields for a single poll right after a transition (ts98-dev
+		 * fields for a single poll right after a transition (the Win98 guest
 		 * 2026-12-18, one es=0 answer between two converged es=1 answers).
 		 * One blip must not punch the latch; two consecutive cleared reads
 		 * mean a real clear. The GUI's own overlay already shows the clear
@@ -602,7 +602,7 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 	// "Ping device": one authenticated HEAD round trip to the peer's peerapi.
 	// Raw ICMP from the guest cannot work — the tailnet stack is gvisor
 	// netstack, which does not process echo for raw sockets (measured on
-	// ts98-dev 2026-12-15: 0 of 4 even to a node that answers pings from
+	// the Win98 guest 2026-12-15: 0 of 4 even to a node that answers pings from
 	// everywhere else, and 0 of 4 to our own IP). Synchronous by design: the
 	// caller (the GUI) runs this on its own thread.
 	mux.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {

@@ -18,7 +18,7 @@ import "tailscale.com/util/winutil/winenv"
 // default (ipnlocal.onTailnetDefaultAutoUpdate), validating persisted
 // AutoUpdate.Apply prefs (ipnlocal.checkAutoUpdatePrefsLocked / the load-time
 // clear in profiles.go), and advertising AllowsUpdate to the control plane.
-// Measured on ts98-dev before this guard: prefs carried AutoUpdate.Apply=true
+// Measured on the Win98 guest before this guard: prefs carried AutoUpdate.Apply=true
 // and the node's health surfaced "update ... available" prompts it must never
 // act on.
 func selfUpdateSupportedOnOS() bool {
