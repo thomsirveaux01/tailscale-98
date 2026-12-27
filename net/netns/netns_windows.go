@@ -187,7 +187,7 @@ func bindSocket4(c syscall.RawConn, ifidx uint32) error {
 	// the option does not exist at all on Win9x. Win98's winsock answers
 	// with WSAENOPROTOOPT (#10042, "bad protocol option"), and because every
 	// outbound dial runs through setNamespaceControl, that one errno killed
-	// *all* IPv4 traffic. Measured on our Win98 SE guest 2026-12-06: every
+	// *all* IPv4 traffic. Measured on our Win98 SE guest: every
 	// derp/bootstrapDNS attempt failed with "bindSocket4(0): winapi error
 	// #10042" and ts.Start() died at "magicsock: Rebind IPv4 failed:
 	// failed to bind any ports".

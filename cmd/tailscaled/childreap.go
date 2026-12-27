@@ -5,7 +5,7 @@
 
 // childreap.go — g98#109: child-process registry and coordinated shutdown.
 //
-// WHY. Measured failure 2026-12-21 (the Win98 guest, exit node active): shutting
+// WHY. Measured failure (the Win98 guest, exit node active): shutting
 // the machine down left a route.exe console alive — "This program is not
 // responding", then "You must quit this program before you quit Windows".
 // The exit-route pump spawns route.exe/ipconfig.exe/netsh children while a

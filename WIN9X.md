@@ -20,7 +20,7 @@ git diff --stat v1.106.7..pin-v1.106.7 -- . ':(exclude)README-98.md' ':(exclude)
 This repository carries **Tailscale's full upstream history**, so rebasing works
 offline and the delta stays auditable against the tag.
 
-The pin is deliberate and standing: **no main, no nightlies** (human 2026-12-08).
+The pin is deliberate and standing: **no main, no nightlies**.
 
 ## Branches
 
@@ -128,7 +128,7 @@ Win9x-specific security hardening — tracked in the workspace rules to-do.
 
 **The tray endpoint and the session-end listener** (g98#51): `trayapi9x.go` serves the tsnet-era tsapi JSON schema on `127.0.0.1:41112` — `GET /status` plus `POST /up` / `/down` / `/shutdown` — so the GUI (`ts98` repo) reads the live daemon without speaking the ipn/gRPC LocalAPI on 41200. `/down` and `/up` are `EditPrefs` WantRunning flips (the daemon stays up; human ruling: Disconnect is the node going offline, Exit is the process going away); `/shutdown` answers then exits after a 500 ms grace. The exit-node selection answer is latched against prefs flapping (`ts98ExitSelStable`, g98#106 follow-up). `quit9x.go` starts `internal/quit98` (moved here from the `ts98` repo, MIT, same pattern as `net/ts98tun`) so the daemon answers `WM_QUERYENDSESSION` — before it, every restart of a running daemon produced the "not responding / you must quit" dialog chain (KB 130717: 9x console apps get no CTRL_SHUTDOWN_EVENT).
 
-**The CLI session-end listener** (g98#53): `cmd/tailscale/quit9x.go` starts `internal/quit98` for the CLI under the same policy as the daemon — every shipped EXE that can be alive with a console must answer `WM_QUERYENDSESSION`. The CLI is short-lived interactively but NOT when a setup script fires `up` fire-and-forget and the human reboots while the login is pending; on Windows ME that reboot hung on exactly such a process (human 2026-12-14).
+**The CLI session-end listener** (g98#53): `cmd/tailscale/quit9x.go` starts `internal/quit98` for the CLI under the same policy as the daemon — every shipped EXE that can be alive with a console must answer `WM_QUERYENDSESSION`. The CLI is short-lived interactively but NOT when a setup script fires `up` fire-and-forget and the human reboots while the login is pending; on Windows ME that reboot hung on exactly such a process.
 
 **The self-update guard** (`clientupdate/clientupdate.go` one call + two new build-tagged files, g98#48): clientupdate is linked into `cmd/tailscaled` and its `CanAutoUpdate` hook reported true on 9x, so persisted prefs carried `AutoUpdate.Apply=true` and the node surfaced upstream update prompts it must never act on. `selfUpdateSupportedOnOS` makes the windows update function unavailable on 9x, switching off tailnet-default adoption, pref validation, and the update attempt at their single gate. NT unchanged.
 
@@ -149,7 +149,7 @@ run time. The layer routes those subsystems around the unavailable APIs.
 Git remote configuration is not stored in the repository, so add upstream once per
 clone. Make pushing to Tailscale impossible at the transport layer, and fetch tags
 only -- re-pins need the tag and its history, never contributor branches (the
-1,428 fetched upstream head refs were pruned 2026-12-23, g98#132 housekeeping;
+1,428 fetched upstream head refs were pruned, g98#132 housekeeping;
 `.git` went 108 MB -> 63 MB):
 
 ```
@@ -182,9 +182,9 @@ finishing:
 Do not merge upstream into this branch. Rebase only, so the delta stays linear
 and reviewable. A merge bakes conflict resolutions into the merge commit; the
 next linear rebase cannot see them and you resolve the same conflicts twice
-(this happened for the v1.106.6 pin, 2026-12-18).
+(this happened for the v1.106.6 pin).
 
-`.github/workflows/` was **deleted on purpose** (2026-12-13): this is a private
+`.github/workflows/` was **deleted on purpose**: this is a private
 repo and the 29 inherited upstream CI workflows were burning billable Actions
 minutes — 8 of them on daily schedules. Do not restore them on a rebase; if an
 upstream rebase reintroduces the directory, delete it again.

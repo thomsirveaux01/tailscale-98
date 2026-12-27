@@ -38,7 +38,7 @@ import (
 // go98-patch: winhttp.dll is entirely ABSENT on Windows 9x (measured NODLL in
 // the T26 matrix, docs/11). The WinHTTP proxy-autodetect path resolves its
 // procs through LazyProc.Addr(), which panics on a missing export, so wiring it
-// up in init() kills the process -- observed in-guest 2026-12-06 inside
+// up in init() kills the process -- observed in-guest inside
 // tsnet.Start(): panic winapi error #120 via tshttpproxy.winHTTPOpen.
 // Find() is used rather than Addr() because Find() returns an error.
 var winhttpAvailable = windows.NewLazySystemDLL("winhttp.dll").
@@ -292,7 +292,7 @@ var getProxyForURLOpts = sync.OnceValue(func() *winHTTPAutoProxyOptions {
 	// go98 (g98#101): wingoes' version check PANICS on anything that is not
 	// 10.0.x — its init() demands 10.0 and panics otherwise (read from the
 	// module source), and its verCheckManifest calls ntdll!
-	// RtlGetNtVersionNumbers, absent on W2K's ntdll (measured 2026-12-18 off
+	// RtlGetNtVersionNumbers, absent on W2K's ntdll (measured off
 	// the VM's own ntdll; W2K's 5.0 version numbers would panic it anyway).
 	// Win9x never reaches here (winhttpAvailable is false — no winhttp.dll).
 	// So gate on wingoes' actual precondition — the ntdll export — instead of
@@ -302,7 +302,7 @@ var getProxyForURLOpts = sync.OnceValue(func() *winHTTPAutoProxyOptions {
 	// GetProxyForURL with ERROR_INVALID_PARAMETER if it is set.
 	// Find() == nil means the export IS present (Win10+); on W2K it errors
 	// and the wingoes call is skipped. (A != nil flip was tried and measured
-	// 2026-12-19 on the Win2K guest: it panicked here — do not re-flip.)
+	// on the Win2K guest: it panicked here — do not re-flip.)
 	if syscall.NewLazyDLL("ntdll.dll").NewProc("RtlGetNtVersionNumbers").Find() == nil &&
 		wingoes.IsWin10BuildOrGreater(wingoes.Win10Build1703) {
 		opts.DwFlags |= winHTTP_AUTOPROXY_ALLOW_AUTOCONFIG

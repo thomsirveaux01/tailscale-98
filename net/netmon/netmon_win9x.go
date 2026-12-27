@@ -39,7 +39,7 @@ func (unspecifiedMessage) ignore() bool { return false }
 
 // win9xNoWinHTTP reports whether winhttp.dll is usable. It is entirely absent
 // on Windows 9x (measured NODLL in the T26 matrix, docs/11), and its procs
-// resolve via LazyProc.Addr(), which panics -- observed in-guest 2026-12-06 via
+// resolve via LazyProc.Addr(), which panics -- observed in-guest via
 // getPACWindows -> WinHttpDetectAutoProxyConfigUrl (panic winapi error #120).
 //
 // Note: buildfeatures.HasUseProxy is TRUE in a default build, because

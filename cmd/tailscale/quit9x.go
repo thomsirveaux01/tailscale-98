@@ -6,7 +6,7 @@
 package main
 
 // quit9x.go — go98-patch: session-end listener for the CLI, same policy as
-// cmd/tailscaled/quit9x.go. The human's standing rule (2026-12-14): every
+// cmd/tailscaled/quit9x.go. The human's standing rule: every
 // shipped EXE that can be alive with a console must answer WM_QUERYENDSESSION,
 // or a reboot hangs on the "not responding" chain. The CLI is short-lived in
 // interactive use but NOT when T98SETUP fires `up` fire-and-forget and the

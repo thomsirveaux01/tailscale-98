@@ -14,7 +14,7 @@ import (
 // ReplaceFileA measured MISS on our Win98 SE guest (T26 matrix, docs/11), and
 // the generated wrapper resolves it with LazyProc.Addr(), which *panics* on a
 // missing export -- so calling replaceFileW at all kills the process. Observed
-// 2026-12-06 inside tsnet.Start(): startLogger -> logpolicy.Config.Save ->
+// inside tsnet.Start(): startLogger -> logpolicy.Config.Save ->
 // atomicfile.WriteFile -> rename -> "panic: Failed to find ReplaceFileW
 // procedure in kernel32.dll: winapi error #127".
 //

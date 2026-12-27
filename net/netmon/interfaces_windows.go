@@ -175,7 +175,7 @@ func GetWindowsDefault(family winipcfg.AddressFamily) (*winipcfg.MibIfRow2, erro
 	// second one is reached through a cached lookup that is easy to miss. On
 	// Win9x GetIPForwardTable2 does not exist and x/sys panics on the resolve;
 	// returning (nil, nil) is the documented "no default route found" result and
-	// every caller already handles it (observed in-guest 2026-12-06: panic
+	// every caller already handles it (observed in-guest: panic
 	// winapi error #120 via WindowsDefaultInterfaceIndex).
 	if win9xNoNotifyAPIs() {
 		return nil, nil

@@ -26,7 +26,7 @@ package main
 // most-used non-tunnel next hop; any non-tunnel ipconfig "Default Gateway".
 // None found -> the pump stays inert and logs once.
 //
-// DNS keeps working under the swap (measured 2026-12-15): the SLiRP resolver
+// DNS keeps working under the swap (measured): the SLiRP resolver
 // sits on the physical subnet and the on-link route outranks the default;
 // the control-plane IP is carved out and verified direct during a swap.
 // the exit). Per-adapter DNS on 98 remains unmeasured (to-do X1).
@@ -65,7 +65,7 @@ const ts98NTAdapterDesc = "ts98 Virtual Network Adapter"
 
 // ts98Exec is exec.Command with the child's console window suppressed. TS98.EXE
 // is GUI-subsystem (no console of its own), so on 98 every console child
-// otherwise gets a fresh DOS box — the "ROUTE" flash storm reported 2026-12-15
+// otherwise gets a fresh DOS box — the "ROUTE" flash storm reported
 // (one startup burst of ~105, then one per tick while swapped). HideWindow
 // rides STARTF_USESHOWWINDOW/SW_HIDE through the Go-98 fork's 9x spawn path.
 func ts98Exec(name string, args ...string) *ts98Cmd {
@@ -102,7 +102,7 @@ type exitRoute struct {
 	// Safety gate (g98#80): a swap that points the default route at our
 	// adapter collapses the node's own control connection within seconds on
 	// 9x — there is no policy routing to exempt the node's transport (the
-	// loop is measured: self-disco packets, dead handshakes, 2026-12-15).
+	// loop is measured: self-disco packets, dead handshakes).
 	// So a swap is treated as a PROBE: if control dies while we are swapped,
 	// restore immediately and back off from re-probing; a swap that survives
 	// long enough to be considered working resets the backoff.
@@ -122,7 +122,7 @@ type exitRoute struct {
 	dnsCache map[string]dnsCacheEnt
 	// dnsSeen: cumulative union of DNS-resolved infrastructure addresses. The
 	// control plane's DNS rotates which pool subset it returns (measured
-	// 2026-12-21: three queries, three subsets, 14 distinct addresses), so a
+	//: three queries, three subsets, 14 distinct addresses), so a
 	// carve set from only the latest resolution can never cover the next
 	// dial; a stale /32 is harmless, a missing one costs the login.
 	// Netmap-derived addresses stay current-only -- the netmap is
@@ -133,7 +133,7 @@ type exitRoute struct {
 	// NT adapter-IP state (g98#104): the swap's gateway is our own tailnet
 	// IP, which W2K's route.exe only accepts once the ts98 adapter actually
 	// holds that address (off-link gateways are rejected, exit 176 — measured
-	// 2026-12-20). ntEnsureAdapterIP puts it there with netsh; these fields
+	//). ntEnsureAdapterIP puts it there with netsh; these fields
 	// throttle the check and remember the last failure so the log stays quiet.
 	ntCheckedIP netip.Addr
 	ntCheckedAt time.Time
@@ -190,13 +190,12 @@ func routePrintGws() (persistent, active netip.Addr, err error) {
 
 // ipconfigGateway: the first "Default Gateway" line NOT inside the tunnel
 // range -- the last-resort physical-gateway source. 98 prints one line per
-// adapter and our own adapter can carry our tailnet IP there (measured
-// 2026-12-16: the ts98 adapter listed 100.111.213.41), so the tunnel-range
-// check is per-line, not once on the result.
-// not worse.
+// adapter and our own adapter can carry our tailnet IP there (measured:
+// the ts98 adapter listed our own tailnet IP), so the tunnel-range check
+// is per-line, not once on the result.
 func ipconfigGateway() (netip.Addr, error) {
 	// The exit status is deliberately ignored: 9x tools return nonzero for
-	// reasons that do not invalidate the output (measured 2026-12-15: the
+	// reasons that do not invalidate the output (measured: the
 	// daemon's ipconfig /all exited 1 yet the BAT-captured output was fine —
 	// and Output() hands back the bytes alongside the exit error anyway).
 	out, _ := ts98Exec("ipconfig.exe", "/all").Output()
@@ -223,7 +222,7 @@ func ipconfigGateway() (netip.Addr, error) {
 // This is the stale-swap signature: a restart onto a swapped default still
 // carries the swap's carve-outs — /32s pinned to the physical gateway — and
 // they name it even when the default itself points at the tunnel (measured
-// 2026-12-16: on the Win98 guest the ~30 infrastructure /32s via 10.0.2.2 were the
+// On the Win98 guest, the ~30 infrastructure /32s via 10.0.2.2 were the
 // only visible source of the physical gateway; ipconfig showed none).
 func routeScanGW() netip.Addr {
 	out, err := ts98Exec("route.exe", "print").Output()
@@ -280,10 +279,10 @@ func isTailnetIP(a netip.Addr) bool {
 // routeSetDefault swaps the default route to gw. A failing delete (no
 // default route yet) is not fatal; success is judged by exit status alone --
 // a strict text check would turn a working apply into a 30 s retry loop (the
-// human-verified 2026-12-15 sequence recorded no success text). NT gets
+// human-verified sequence recorded no success text). NT gets
 // routeSetDefaultNT (g98#104): W2K's route.exe exits 0 for an add it ignored
 // and exits 176 AFTER deleting the working default, so delete-then-add is
-// destructive there (measured 2026-12-20).
+// destructive there (measured).
 // routeSetDefaultNT.
 func routeSetDefault(gw netip.Addr) error {
 	if ts98IsNT {
@@ -298,7 +297,7 @@ func routeSetDefault(gw netip.Addr) error {
 
 // ts98ClearDefaults removes every 0.0.0.0 route in the active table. W2K's
 // `route add` for a destination that already has a default ADDS a second
-// default instead of replacing it (measured 2026-12-20), so the swap has to
+// default instead of replacing it (measured), so the swap has to
 // clear the destination first — and route print only shows one default to
 // the parser, hence the loop. Bounded at 4 to never spin.
 func ts98ClearDefaults() {
@@ -346,7 +345,7 @@ type ntAdapter struct {
 // connection name in the section header ("Ethernet adapter Local Area
 // Connection 2:" — unlike 98's, whose redirected output prints empty
 // headers), and the Description line names our INF's DeviceDesc, so one
-// parse yields the netsh target (measured 2026-12-20 on the Win2K guest).
+// parse yields the netsh target (measured on the Win2K guest).
 func ts98NTAdapter() (ntAdapter, error) {
 	out, _ := ts98Exec("ipconfig.exe", "/all").Output()
 	var (
@@ -405,7 +404,7 @@ func ts98NTAdapter() (ntAdapter, error) {
 
 // ntEnsureAdapterIP makes the ts98 adapter hold ourIP as a static address —
 // the NT equivalent of 98's netconf write, except netsh applies it live
-// (no reboot; verified 2026-12-20) and it doubles as the re-auth fresh-IP
+// (no reboot; verified) and it doubles as the re-auth fresh-IP
 // path (a stale address is replaced, not refused). Idempotent: a no-op when
 // the adapter already holds exactly ourIP with DHCP off.
 func (e *exitRoute) ntEnsureAdapterIP(ourIP netip.Addr, logf logger.Logf) error {
@@ -461,7 +460,7 @@ func (e *exitRoute) ntAdapterReady(ourIP netip.Addr, logf logger.Logf) bool {
 // ts98NTAdapterIPTick keeps the NT adapter holding the node's current
 // tailnet IPv4 unconditionally -- with no exit node selected on W2K nothing
 // else wrote it (on 9x that write is t98repair's netconf pass, which fails
-// on NT by design). Measured 2026-12-21 (the Win2K guest, post-re-auth): the
+// on NT by design). Measured (the Win2K guest, post-re-auth): the
 // stale static IP tripped W2K's conflict-detection dialog when a live peer
 // answered for it. ntEnsureAdapterIP is idempotent, so overlap with the
 // swap's readiness check converges harmlessly.
@@ -552,7 +551,7 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 		// CONFIGURED ipconfig gateway as last resort. Every candidate must
 		// survive isTailnetIP: a physical gateway is never inside 100.64.0.0/10,
 		// and comparing against ourIP alone is not enough — ourIP is unknown in
-		// the first seconds after start (measured 2026-12-15: the capture took
+		// the first seconds after start (measured: the capture took
 		// our own tailnet IP as the "physical" gateway in that window and
 		// "restored" the loop forever).
 		gw, src := netip.Addr{}, ""
@@ -648,7 +647,7 @@ func ts98ExitRouteTick(lb *ipnlocal.LocalBackend, logf logger.Logf) {
 
 	// "An exit node is selected" is ExitNodeID OR ExitNodeIP: the IP form is
 	// what the tray posts, but ipnlocal resolves it to the node's StableNodeID
-	// in the saved profile (measured 2026-12-15: prefs show exit=<ID>, IP zero),
+	// in the saved profile (measured: prefs show exit=<ID>, IP zero),
 	// and a CLI-selected exit lands as the ID directly. Checking only the IP
 	// field missed both.
 	selected := lb.Prefs().ExitNodeID() != "" || lb.Prefs().ExitNodeIP().IsValid()
@@ -687,7 +686,7 @@ const carveDNSCache = 2 * time.Minute
 
 // resolveIPs4 caches IPv4 lookups (failures included) for carveDNSCache so
 // a 30 s tick does not hammer DNS. force bypasses the cache read because the
-// control plane's DNS answers ROTATE (measured 2026-12-20): a carve set from
+// control plane's DNS answers ROTATE (measured): a carve set from
 // one cached resolution missed later dials, which rode into the tunnel and
 // cost the node its login. Callers force while the node is offline-while-
 // swapped -- the only state where a carve gap is fatal.
@@ -831,7 +830,7 @@ func routeAddHost(ip, gw netip.Addr) error {
 }
 
 // routeDelHost deletes by destination alone; 98 accepts that for a /32
-// (verified on the Win98 guest 2026-12-15).
+// (verified on the Win98 guest).
 func routeDelHost(ip netip.Addr) error {
 	_, err := ts98Exec("route.exe", "delete", ip.String()).CombinedOutput()
 	return err

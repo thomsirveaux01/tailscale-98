@@ -60,7 +60,7 @@ func configureSyspolicy(tb testenv.TB) error {
 	// on 9x. This runs from the init-registered internal.Init.MustDefer, so
 	// the #120 error used to surface on the FIRST rsop.PolicyFor — inside
 	// NewLocalBackend's registerSysPolicyWatch — killing tailscaled at
-	// startup. Measured on the Win98 guest 2026-12-14: with the feature disabled
+	// startup. Measured on the Win98 guest: with the feature disabled
 	// (TS_DISABLE_FEATURE=syspolicy) the daemon boots and serves LocalAPI;
 	// without it it dies here with winapi error #120.
 	if winenv.IsWin9x() {

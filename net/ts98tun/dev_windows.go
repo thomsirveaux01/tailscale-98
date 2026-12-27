@@ -124,7 +124,7 @@ type Counts struct {
 	// peer. Exit-node routing produces these by design: once a route points at
 	// this adapter, the 98 stack ARPs for the internet destination itself, and
 	// answering is what makes the frame reach the tunnel at all (measured
-	// 2026-12-15: 8.8.8.8 pings arrived as rxarp and died here as "unknown
+	//: 8.8.8.8 pings arrived as rxarp and died here as "unknown
 	// peer"). Counted separately from ARP because a rising ArpForeign with no
 	// exit node configured means something is routing at us that should not be.
 	ArpForeign uint64
@@ -520,7 +520,7 @@ func (d *Device) SetOurIPv4(ip netip.Addr) {
 	d.mu.Unlock()
 	// Only on change: the pump re-sends the same address every 5 s, and an
 	// unconditional line here buried every other diagnostic in TS98D.LOG
-	// (measured 2026-12-15: one line per tick for the daemon's whole life).
+	// (measured: one line per tick for the daemon's whole life).
 	if changed {
 		d.cfg.Logf("ts98tun: our tailnet IPv4 %s (ARP replies now possible)", ip)
 	}
@@ -592,7 +592,7 @@ func (d *Device) addPeer(ip netip.Addr) error {
 		// Not an error worth tearing the tunnel over: it means a peer appeared
 		// before Up() finished reporting our address. The next SyncPeers will
 		// get it. (The Is4 check MUST precede As4: As4 on a zero Addr panics —
-		// measured on the Win98 guest 2026-12-15, a startup ARP hitting this path with
+		// measured on the Win98 guest, a startup ARP hitting this path with
 		// ourIP still zero killed the daemon with "As4 called on IP zero value".)
 		return errNoOurIP
 	}
@@ -654,7 +654,7 @@ func (d *Device) answerARP(target netip.Addr) {
 	}
 	d.mu.Lock()
 	// As4 only after the Is4 check — As4 on a zero Addr panics (measured
-	// 2026-12-15: the first inbound ARP before the pump had set ourIP killed
+	//: the first inbound ARP before the pump had set ourIP killed
 	// the daemon at startup; "panic: As4 called on IP zero value" caught on
 	// the guest console via a foreground run).
 	haveOur := d.ourIP.Is4()
@@ -751,7 +751,7 @@ func (d *Device) Diag() string {
 			c.Rx, c.Tx, c.ARP, c.RxGap, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr, err)
 	}
 	// Raw-inject counters ride on the SAME line as everything else on
-	// purpose: the 2026-12-10 concurrent-traffic loss could not be attributed
+	// purpose: the concurrent-traffic loss could not be attributed
 	// with the counters then printed. Two suspects survive -- INJECT_RAW
 	// refusing a slot (visible ONLY as RawBusy/RawRejected) and in-stack
 	// drops -- and a counter reachable only through a separate probe is not

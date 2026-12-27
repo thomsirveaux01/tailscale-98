@@ -145,7 +145,7 @@ func validFilenameRune(r rune) bool {
 		return false
 	}
 	// go98 (g98#61): Win9x rejects two more classes, measured on the Win98 guest
-	// 2026-12-14 — and both surface as a confusing "winapi error #2"
+	// — and both surface as a confusing "winapi error #2"
 	// (ERROR_FILE_NOT_FOUND) deep in CreateFile/MoveFileA rather than as a
 	// validation error, because FAT + the ANSI code page simply cannot carry
 	// them:
@@ -176,7 +176,7 @@ func isPartialOrDeleted(s string) bool {
 // non-graphic — becomes '_'.
 //
 // The contract is DELIVERY: a weirdly-named file should arrive under a
-// slightly transformed name rather than bounce (human decision, 2026-12-14).
+// slightly transformed name rather than bounce (human decision).
 // validateBaseName still runs afterward as a backstop for structural problems
 // sanitization cannot fix — traversal, empties, .partial/.deleted suffixes —
 // which remain honest 400s.

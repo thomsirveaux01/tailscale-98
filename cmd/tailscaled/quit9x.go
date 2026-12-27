@@ -33,7 +33,7 @@ import (
 )
 
 // Every TS98 log lives in the install directory's Logs subfolder (g98#99;
-// the app moved to C:\Program Files\TS98 on human order 2026-12-16).
+// the app moved to C:\Program Files\TS98 on human order).
 const ts98QuitLogPath = `C:\Program Files\TS98\Logs\TS98DQUIT.LOG`
 
 func ts98QuitNote(logf logger.Logf, line string) {

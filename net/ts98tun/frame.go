@@ -3,7 +3,7 @@
 
 // Package ts98tun: a tun.Device backed by our NDIS 5.0 miniport, so a
 // Tailscale engine reads and writes IP packets through \\.\Ts98Miniport.
-// go98-patch: lives here (moved from the ts98 repo, 2026-12-14) for
+// go98-patch: lives here (moved from the ts98 repo) for
 // cmd/tailscaled --tun=ts98; MIT header kept, fork licence unchanged
 // (WIN9X.md). This file holds the driver ABI and frame logic, free of
 // Windows calls so it unit-tests on the build machine; the device itself is

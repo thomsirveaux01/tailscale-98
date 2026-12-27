@@ -52,7 +52,7 @@ type win9xOSVersionInfoA struct {
 //
 // go98-patch: RtlGetNtVersionNumbers is an ntdll export. On Win9x it fails
 // with #120 (ERROR_CALL_NOT_IMPLEMENTED) and x/sys/windows' LazyProc.Addr()
-// PANICS -- observed in-guest 2026-12-06 inside tsnet.Start():
+// PANICS -- observed in-guest inside tsnet.Start():
 //
 //	PANIC winapi error #120
 //	  x/sys windows.RtlGetNtVersionNumbers

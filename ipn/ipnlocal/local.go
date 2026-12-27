@@ -3414,7 +3414,7 @@ func (b *LocalBackend) startLocked(opts ipn.Options) error {
 	// If the policy has (since) changed, a subsequent network map from the control
 	// plane may remove the attribute, at which point we will drop the cache.
 	//
-	// As of 2026-03-25 we require the envknob set to read a cached netmap, with
+	// As of we require the envknob set to read a cached netmap, with
 	// the envknob defaulted to true so we can use it as a safety override
 	// during rollout.
 	if envknob.BoolDefaultTrue("TS_USE_CACHED_NETMAP") {
@@ -7938,7 +7938,7 @@ func (b *LocalBackend) setNetMapLocked(nm *netmap.NetworkMap) {
 	// now (if configured) update the cache. We do this after application to
 	// reduce the chance we will cache a QoD netmap.
 	//
-	// As of 2026-03-25 we require the envknob AND the node attribute to use
+	// As of we require the envknob AND the node attribute to use
 	// a netmap cache, with the envknob defaulted to true so we can use it as
 	// a safety override during rollout.
 	//

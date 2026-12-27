@@ -12,7 +12,7 @@ package taildrop
 // WHY A LOCAL SWITCH. Upstream gates receiving on the control plane's
 // FileSharing capability alone; the modern clients expose an extra local
 // "receive files" toggle. 9x has no settings UI of its own, so the switch
-// lives here and the TS98 app renders it. Default is OFF (human 2026-12-15):
+// lives here and the TS98 app renders it. Default is OFF:
 // a node receives nothing until the user turns it on.
 //
 // WHY A DIRECT FILE ROOT. Without one, received files are staged under the
@@ -56,7 +56,7 @@ var (
 	// shell32: the per-user My Documents lookup. These exact export names are
 	// proven loadable on both platforms — the shipped TS98WIN.EXE imports the
 	// same two from SHELL32.dll and runs on 98 SE and W2K alike (measured from
-	// its import table, 2026-12-21).
+	// its import table).
 	shell329x                   = syscall.NewLazyDLL("shell32.dll")
 	procSHGetSpecialFolderLoc9x = shell329x.NewProc("SHGetSpecialFolderLocation")
 	procSHGetPathFromIDListA9x  = shell329x.NewProc("SHGetPathFromIDListA")
@@ -169,7 +169,7 @@ func init() {
 func RecvAllowed9x() bool { return recvAllowed9x.Load() }
 
 // SetRecvAllowed9x flips the runtime switch and persists it; the bool
-// reports whether the persist succeeded (guest-measured 2026-12-16: a
+// reports whether the persist succeeded (guest-measured: a
 // silently-failed persist looks identical to success until the next restart).
 func SetRecvAllowed9x(on bool) bool {
 	recvAllowed9x.Store(on)

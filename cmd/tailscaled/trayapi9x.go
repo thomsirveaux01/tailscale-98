@@ -56,7 +56,7 @@ const trayAPIAddr = "127.0.0.1:41112"
 // account manager: the default account keeps the original directory; extra
 // accounts live in numbered subdirectories of ts98AcctRoot, and the tray's
 // ACTIVE pointer file (ts98AcctRoot\ACTIVE) records which one a launch uses.
-// Both moved under the install directory on human order 2026-12-16 (the app
+// Both moved under the install directory on human order (the app
 // lives at C:\Program Files\TS98 now).
 const (
 	ts98DefaultStatedir = `C:\Program Files\TS98\TS98DSTATE`
@@ -117,7 +117,7 @@ func ts98AcctIdentity(dir string) (display, email, tailnet string) {
 		}
 		email = p.UserProfile.LoginName
 		// MagicDNSName is the friendlier label; a personal tailnet's
-			// DomainName IS the account email (measured 2026-12-16).
+			// DomainName IS the account email (measured).
 		tailnet = p.NetworkProfile.MagicDNSName
 		if tailnet == "" {
 			tailnet = p.NetworkProfile.DomainName
@@ -163,7 +163,7 @@ type trayStatus struct {
 // ts98ExitSelStable (g98#106 follow-up): the selected-exit answer is pinned
 // to the PREFS, not the raw PeerStatus.ExitNode, which measured flipping
 // every few seconds around prefs transitions while prefs stayed stable
-// (the Win98 guest 2026-12-18). Prefs cleared -> nobody selected; a naturally
+// (the Win98 guest). Prefs cleared -> nobody selected; a naturally
 // selected peer -> that peer (the latch updates); prefs set with none
 // natural -> repeat the last natural one. Returns the peer's first
 // Tailscale IP, or "".
@@ -183,7 +183,7 @@ func ts98ExitSelStable(lb *ipnlocal.LocalBackend, peers []*ipnstate.PeerStatus, 
 	if !prefSet {
 		/* Clear-side hysteresis: a prefs read was MEASURED dropping the exit
 		 * fields for a single poll right after a transition (the Win98 guest
-		 * 2026-12-18, one es=0 answer between two converged es=1 answers).
+		 *, one es=0 answer between two converged es=1 answers).
 		 * One blip must not punch the latch; two consecutive cleared reads
 		 * mean a real clear. The GUI's own overlay already shows the clear
 		 * instantly on click, so holding the column a few seconds longer is
@@ -278,7 +278,7 @@ func stPeerSlice(self *ipnstate.PeerStatus, peer map[key.NodePublic]*ipnstate.Pe
 }
 
 // traySettings is the /settings wire shape (g98#84). AllowIncoming is the
-// GUI-facing negation of the ShieldsUp pref (human 2026-12-23): checked =
+// GUI-facing negation of the ShieldsUp pref: checked =
 // inbound tailnet connections allowed. Enforcement is the engine's own
 // inbound packet filter (filter.NewShieldsUpFilter) — no platform piece.
 type traySettings struct {
@@ -362,7 +362,7 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		// flag was measured flapping around prefs transitions.
 		selIP := ts98ExitSelStable(lb, stPeerSlice(st.Self, st.Peer), logf)
 
-		/* Display name (human 2026-12-23): HostName is the machine hostname and
+		/* Display name: HostName is the machine hostname and
 		 * Apple-platform peers all carry generic ones (measured on a live
 		 * tailnet: two tvOS peers both "apple-tv", two iOS peers both
 		 * "localhost", two Windows peers both "Craigs-Big-Rig"), while other
@@ -546,7 +546,7 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 	//       acct  <token> <display> <email> <tailnet> <name>
 	//     (identity from the directory's own tailscaled.state; the TRAY
 	//     enumerates directories because the Go fork's dir open fails #5
-	//     on 98 -- measured 2026-12-16).
+	//     on 98 -- measured).
 	//   POST /logout     lb.Logout; NeedsLogin until re-auth. Deleting the
 	//                    folder is the guaranteed key wipe.
 	//                    folder is the guaranteed key wipe.
@@ -602,7 +602,7 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 	// "Ping device": one authenticated HEAD round trip to the peer's peerapi.
 	// Raw ICMP from the guest cannot work — the tailnet stack is gvisor
 	// netstack, which does not process echo for raw sockets (measured on
-	// the Win98 guest 2026-12-15: 0 of 4 even to a node that answers pings from
+	// the Win98 guest: 0 of 4 even to a node that answers pings from
 	// everywhere else, and 0 of 4 to our own IP). Synchronous by design: the
 	// caller (the GUI) runs this on its own thread.
 	mux.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {
@@ -617,7 +617,7 @@ func ts98TrayAPI(logf logger.Logf, lb *ipnlocal.LocalBackend) {
 		logf("ts98 ping: %s", ipStr)
 		/* go98 (g98#87): lb.Ping must NOT be trusted to honor ctx — a ping to
 		 * this node's OWN IP dials its own peerapi over the netstack tun path,
-		 * and that dial can block past the deadline (guest-measured 2026-12-15:
+		 * and that dial can block past the deadline (guest-measured:
 		 * a self-ping never returned, while a ping to a live peer answered in
 		 * ~3 s). Run it on a goroutine and answer on ctx expiry ourselves, so
 		 * the GUI always gets a response inside the 8 s window. */

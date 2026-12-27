@@ -26,7 +26,7 @@ package main
 // swallowed append error once made the file look "stuck at startup lines" while
 // the daemon logged happily, and nothing on either side said why. The 60 s
 // re-note exists because count-only throttling (#1, #100) can hide a persistent
-// failure for hours on an idle daemon — measured 2026-12-15: a stuck file
+// failure for hours on an idle daemon — measured: a stuck file
 // handle muted every diag line for 20+ minutes with only the #1 note visible.
 
 import (
@@ -43,7 +43,7 @@ import (
 
 // ts98LogFile is where the daemon's persistent log lives. Every TS98 log goes
 // in the install directory's Logs subfolder (g98#99; the app moved to
-// C:\Program Files\TS98 on human order 2026-12-16), next to the app's own
+// C:\Program Files\TS98 on human order), next to the app's own
 // log and the quit log.
 const (
 	ts98LogDir  = `C:\Program Files\TS98\Logs`
