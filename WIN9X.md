@@ -7,7 +7,7 @@
 | upstream | `https://github.com/tailscale/tailscale` |
 | pinned release | **v1.106.7** (tag commit `d2641f8fb`) |
 | live branch | **`pin-v1.106.7`** |
-| delta from the tag | **52 files (29 new + 23 modified) + the `.github/` deletion** |
+| delta from the tag | **53 files (29 new + 24 modified) + the `.github/` deletion** |
 
 Note: raw `git diff --stat v1.106.7..pin-v1.106.7` also counts the deliberate
 `.github/` deletion (see below) and these two documentation files.
@@ -47,9 +47,9 @@ need another release.
   Merges are why this was painful: they bake conflict resolutions into the merge
   commit, where a linear rebase cannot see them.
 
-## The delta — 52 code files
+## The delta — 53 code files
 
-Nineteen are **modifications to upstream files**; thirty-three are new. (Plus
+Twenty-four are **modifications to upstream files**; twenty-nine are new. (Plus
 `.github/dependabot.yml` modified and the 29 workflow files deleted on purpose.)
 
 **Licence note:** `net/ts98tun/` (three files) is our own MIT-licensed code that
@@ -110,6 +110,7 @@ future rebase conflict point, so this list is the thing to keep small.
 | `safesocket/pipe_windows.go` | M |
 | `util/syspolicy/syspolicy_windows.go` | M |
 | `util/winutil/winenv/winenv_windows.go` | M |
+| `wgengine/magicsock/magicsock.go` | M (g98#138) |
 
 **The tailscaled-on-9x group** (`cmd/tailscaled`, `ipn/ipnauth`, `safesocket`,
 `go.mod`) is the second layer, g98#45: it makes `cmd/tailscaled` itself boot and
@@ -139,6 +140,8 @@ Win9x-specific security hardening — tracked in the workspace rules to-do.
 **Test files are not carried** (g98#132): `feature/taildrop/fileops_fs_test.go` was reverted to the upstream v1.106.7 text. The local adaptation was test-only (nothing we build compiles `_test.go`; the CI workflows are deleted on purpose) and it was the sole conflict of the v1.106.7 re-pin. Cost: `go test` on `feature/taildrop` does not compile on this branch; accepted.
 
 **The Taildrop file layer** (g98#59, g98#61): the upstream `fileops_fs.go` is built on `os.Root` (Go 1.24 directory confinement, `FILE_FLAG_BACKUP_SEMANTICS`-era Windows semantics, Vista-only directory enumeration). The layer is replaced for 9x: `joinDir`-based paths, ANSI kernel32 in `fileops_fs_windows.go` (the W forms are `#120` stubs on 9x), platform stubs in `fileops_fs_other.go`, and rejection of `?`/non-ASCII file names with a clean 400. FAT carries no symlinks, so dropping the root-confines-symlinks machinery loses nothing.
+
+**The endpoint-advertisement filter** (`wgengine/magicsock/magicsock.go`, g98#138): `determineEndpoints`' `addAddr` now drops any address that `IsUnspecified()`. Win98 was observed advertising `0.0.0.0:<listen-port>` as an endpoint; peers then fire disco pings at it about once a second forever, all failing. One-line choke point, all callers.
 
 **Why they change:** several Win32 exports resolve on 98 but are `#120
 ERROR_CALL_NOT_IMPLEMENTED` stubs, so a call can succeed at link time and fail at

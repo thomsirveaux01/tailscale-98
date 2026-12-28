@@ -35,7 +35,7 @@ const (
 	openExisting = 3
 )
 
-// DefaultBuildTag is the driver contract -- 'TSH8'. Refusing a mismatched
+// DefaultBuildTag is the driver contract -- 'TSH9'. Refusing a mismatched
 // tag is deliberate: a stale-tag probe cost a whole guest cycle to a false
 // "INVALID" (docs/20 §10.17). Since TSH6 the tag is load-bearing (GET_MAC
 // does not exist before it); TSH7 was a bug fix (the driver freed a buffer
@@ -43,7 +43,7 @@ const (
 // so a guest can PROVE which .sys is loaded from the log, not a file
 // timestamp.
 // answerable from the log rather than inferred from a file timestamp.
-const DefaultBuildTag = 0x54534838
+const DefaultBuildTag = 0x54534839
 
 // DefaultMTU matches the driver's TS98_MTU (g98#43 made the two agree;
 // before that OID_GEN_MAXIMUM_FRAME_SIZE said 1500 while the tunnel was

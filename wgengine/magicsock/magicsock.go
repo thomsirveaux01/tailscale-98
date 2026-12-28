@@ -1334,7 +1334,12 @@ func (c *Conn) determineEndpoints(ctx context.Context) ([]tailcfg.Endpoint, erro
 		return
 	}
 	addAddr := func(ipp netip.AddrPort, et tailcfg.EndpointType) {
-		if !ipp.IsValid() || (debugOmitLocalAddresses() && et == tailcfg.EndpointLocal) {
+		// TS98 (g98#138): win98 was observed advertising 0.0.0.0:<port>
+		// from interface enumeration; peers fire disco pings at it once
+		// per second forever. Drop unspecified addresses at the single
+		// endpoint choke point so no caller can advertise them.
+		if !ipp.IsValid() || ipp.Addr().IsUnspecified() ||
+			(debugOmitLocalAddresses() && et == tailcfg.EndpointLocal) {
 			return
 		}
 		if _, ok := already[ipp]; !ok {
