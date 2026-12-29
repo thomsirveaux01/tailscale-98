@@ -109,7 +109,10 @@ type Counts struct {
 	RxTooBig  uint64 // frames that did not fit the caller's slab
 	RxBadLen  uint64 // frames whose reported length was out of range
 	RxGap     uint64 // frames the driver reported losing before delivery
-	Tx        uint64 // frames injected
+	// RxErr: READ_FRAME ioctls that failed below our dispatch (g98#141: measured
+	// one such failure killing a whole session via wireguard-go's fatal read path).
+	RxErr uint64
+	Tx    uint64 // frames injected
 	TxNotIP4  uint64 // Write given something that is not IPv4 (98 has no IPv6)
 	TxTooBig  uint64 // Write given a packet larger than the tunnel can carry
 	TxErr     uint64 // INJECT_RAW failures
@@ -191,6 +194,9 @@ type Device struct {
 	capB   []byte // ULONG: the SET_CAPTURE argument
 
 	counts Counts
+	// rxErrStreak: consecutive READ_FRAME failures, under mu. Logged on the
+	// first and every 100th; a success resets it (g98#141).
+	rxErrStreak uint64
 }
 
 // Open opens the miniport device, proves it is the driver we were built for, and
@@ -400,7 +406,27 @@ func (d *Device) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 		d.mu.Unlock()
 
 		if err != nil {
-			return 0, err
+			// Tolerated, not fatal (g98#141): a READ_FRAME failure from below our
+			// dispatch (measured 2026-12-29: one I/O-manager error tore down the
+			// whole engine through wireguard-go's fatal read path). Keep polling;
+			// a closed device stays the only exit.
+			d.counts.RxErr++
+			d.rxErrStreak++
+			if d.rxErrStreak == 1 || d.rxErrStreak%100 == 0 {
+				d.cfg.Logf("ts98tun: READ_FRAME failed (streak=%d total=%d): %v",
+					d.rxErrStreak, d.counts.RxErr, err)
+			}
+			select {
+			case <-d.closed:
+				return 0, io.EOF
+			default:
+			}
+			time.Sleep(d.cfg.PollInterval)
+			continue
+		}
+		if d.rxErrStreak != 0 {
+			d.cfg.Logf("ts98tun: READ_FRAME recovered after %d consecutive failures", d.rxErrStreak)
+			d.rxErrStreak = 0
 		}
 
 		switch kind {
@@ -764,10 +790,10 @@ func (d *Device) Diag() string {
 			c.Rx, c.Tx, c.ARP, c.RxARP, c.RxUnknown, c.RxGap, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr,
 			s.FramesSent, s.FramesIndicated, s.TxqDelivered, s.TxqDrops, s.CaptureEnabled, rerr)
 	}
-	return fmt.Sprintf("ts98tun client: rx=%d tx=%d arp=%d arpf=%d noqueue=%d rxarp=%d rxunk=%d rxgap=%d rxbig=%d txnotip4=%d txbig=%d txerr=%d"+
+	return fmt.Sprintf("ts98tun client: rx=%d tx=%d arp=%d arpf=%d noqueue=%d rxarp=%d rxunk=%d rxgap=%d rxerr=%d rxbig=%d txnotip4=%d txbig=%d txerr=%d"+
 		" | driver: sent=%d indicated=%d txqDelivered=%d txqDrops=%d capture=%d"+
 		" | raw: inj=%d indic=%d busy=%d rej=%d lastlen=%d",
-		c.Rx, c.Tx, c.ARP, c.ArpForeign, c.TxNotQueued, c.RxARP, c.RxUnknown, c.RxGap, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr,
+		c.Rx, c.Tx, c.ARP, c.ArpForeign, c.TxNotQueued, c.RxARP, c.RxUnknown, c.RxGap, c.RxErr, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr,
 		s.FramesSent, s.FramesIndicated, s.TxqDelivered, s.TxqDrops, s.CaptureEnabled,
 		rs.RawInjected, rs.RawIndicated, rs.RawBusy, rs.RawRejected, rs.RawLastLen)
 }
@@ -813,7 +839,9 @@ func (d *Device) ioctl(code uint32, in, out []byte) (int, error) {
 	runtime.KeepAlive(out)
 	runtime.KeepAlive(returned)
 	if r1 == 0 {
-		return 0, fmt.Errorf("DeviceIoControl(0x%08X) failed: %w", code, e1)
+		// Numeric code alongside the text: the text alone does not say which
+		// Win32 error it was (g98#141).
+		return 0, fmt.Errorf("DeviceIoControl(0x%08X) failed: win32 %d: %w", code, uint32(e1), e1)
 	}
 	return int(returned), nil
 }
