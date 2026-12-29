@@ -3392,6 +3392,10 @@ func (b *LocalBackend) startLocked(opts ipn.Options) error {
 	loggedOut := prefs.LoggedOut()
 
 	serverURL := prefs.ControlURLOrDefault(b.polc)
+	// go98-patch: startup breadcrumb -- the post-mortem of a node that came
+	// back "logged out" needs the store's verdict on every boot.
+	b.logf("ts98d: startup state: node key saved=%v profile valid=%v controlURL=%q loggedOut=%v wantRunning=%v",
+		b.hasNodeKeyLocked(), prefs.Valid(), serverURL, loggedOut, wantRunning)
 	if inServerMode := prefs.ForceDaemon(); inServerMode || runtime.GOOS == "windows" {
 		logf("serverMode=%v", inServerMode)
 	}
@@ -3485,6 +3489,9 @@ func (b *LocalBackend) startLocked(opts ipn.Options) error {
 	ccShutdownCbs = b.extHost.NotifyNewControlClient(cc, b.pm.CurrentProfile())
 
 	b.setControlClientLocked(cc)
+	// go98-patch: control-dial start breadcrumb; completion is the existing
+	// "magicsock: new contact: control-netmap" line on the first netmap.
+	b.logf("ts98d: control client created; dialing %s", serverURL)
 	endpoints := b.endpoints
 
 	if err := b.initTKALocked(); err != nil {
@@ -4838,6 +4845,7 @@ func (b *LocalBackend) initMachineKeyLocked() (err error) {
 		if b.machinePrivKey.IsZero() {
 			return fmt.Errorf("invalid zero key stored in %v key of %v", ipn.MachineKeyStateKey, b.store)
 		}
+		b.logf("ts98d: machine key read from store") // go98-patch: startup breadcrumb
 		return nil
 	}
 	if err != ipn.ErrStateNotExist {
