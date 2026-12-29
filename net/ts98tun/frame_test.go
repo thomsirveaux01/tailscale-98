@@ -54,6 +54,7 @@ func TestIOCTLCodesMatchGuestLogs(t *testing.T) {
 		{"READ_FRAME", iocReadFrame, 0x00222054},
 		{"INJECT_RAW", iocInjectRaw, 0x0022205C},
 		{"RAWSTATS", iocRawStats, 0x00222064},
+		{"LIFESTATS", iocLifeStats, 0x0022207C},
 	}
 	for _, c := range cases {
 		if c.got != c.want {

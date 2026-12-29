@@ -191,6 +191,7 @@ type Device struct {
 	macB   []byte // GET_MAC output
 	stB    []byte // STATS2 output
 	rsB    []byte // RAWSTATS output
+	lifeB  []byte // LIFESTATS output (g98#142)
 	capB   []byte // ULONG: the SET_CAPTURE argument
 
 	counts Counts
@@ -244,6 +245,7 @@ func Open(cfg Config) (*Device, error) {
 	d.qOut = make([]byte, 4)
 	d.stB = make([]byte, stats2Len)
 	d.rsB = make([]byte, unsafe.Sizeof(rawStats{}))
+	d.lifeB = make([]byte, unsafe.Sizeof(lifeStats{}))
 	d.capB = make([]byte, 4)
 	d.macB = structBytes(&d.macOut, unsafe.Sizeof(d.macOut))
 	d.stationMAC = StationMAC // until the driver says otherwise
@@ -742,6 +744,22 @@ func (d *Device) RawStats() (rawStats, error) {
 	return *(*rawStats)(unsafe.Pointer(&d.rsB[0])), nil
 }
 
+// LifeStats reads the driver's bind/unbind/reset breadcrumb counters
+// (g98#142). A driver predating that change answers the IOCTL with an error;
+// callers treat that as "not supported".
+func (d *Device) LifeStats() (lifeStats, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var ls lifeStats
+	if d.h == 0 {
+		return ls, errors.New("ts98tun: device closed")
+	}
+	if _, err := d.ioctl(iocLifeStats, nil, d.lifeB); err != nil {
+		return ls, err
+	}
+	return *(*lifeStats)(unsafe.Pointer(&d.lifeB[0])), nil
+}
+
 // SetCapture turns the driver's frame capture on or off. Off is a diagnostic
 // switch: with capture off the delivery ring stops filling, which is how you
 // tell a stalled stack apart from a stalled client.
@@ -790,12 +808,19 @@ func (d *Device) Diag() string {
 			c.Rx, c.Tx, c.ARP, c.RxARP, c.RxUnknown, c.RxGap, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr,
 			s.FramesSent, s.FramesIndicated, s.TxqDelivered, s.TxqDrops, s.CaptureEnabled, rerr)
 	}
+	// g98#142: lifecycle breadcrumb rides the same line; "n/a" on a driver
+	// that predates the IOCTL is the expected reading, not an error.
+	life := "n/a"
+	if ls, lerr := d.LifeStats(); lerr == nil {
+		life = fmt.Sprintf("init=%d halt=%d reset=%d last=%d", ls.InitCount, ls.HaltCount, ls.ResetCount, ls.LastEvent)
+	}
 	return fmt.Sprintf("ts98tun client: rx=%d tx=%d arp=%d arpf=%d noqueue=%d rxarp=%d rxunk=%d rxgap=%d rxerr=%d rxbig=%d txnotip4=%d txbig=%d txerr=%d"+
 		" | driver: sent=%d indicated=%d txqDelivered=%d txqDrops=%d capture=%d"+
-		" | raw: inj=%d indic=%d busy=%d rej=%d lastlen=%d",
+		" | raw: inj=%d indic=%d busy=%d rej=%d lastlen=%d"+
+		" | life: %s",
 		c.Rx, c.Tx, c.ARP, c.ArpForeign, c.TxNotQueued, c.RxARP, c.RxUnknown, c.RxGap, c.RxErr, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr,
 		s.FramesSent, s.FramesIndicated, s.TxqDelivered, s.TxqDrops, s.CaptureEnabled,
-		rs.RawInjected, rs.RawIndicated, rs.RawBusy, rs.RawRejected, rs.RawLastLen)
+		rs.RawInjected, rs.RawIndicated, rs.RawBusy, rs.RawRejected, rs.RawLastLen, life)
 }
 
 // ---- internals --------------------------------------------------------------

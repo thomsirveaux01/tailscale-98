@@ -47,6 +47,7 @@ const (
 	iocInjectRaw  = fileDeviceUnknown<<16 | fileAnyAccess<<14 | 0x817<<2 | methodBuffered
 	iocRawStats   = fileDeviceUnknown<<16 | fileAnyAccess<<14 | 0x819<<2 | methodBuffered
 	iocGetMAC     = fileDeviceUnknown<<16 | fileAnyAccess<<14 | 0x81B<<2 | methodBuffered
+	iocLifeStats = fileDeviceUnknown<<16 | fileAnyAccess<<14 | 0x81F<<2 | methodBuffered
 )
 
 // And pinned against the literals the guest logs, so a change to the formula
@@ -59,6 +60,7 @@ const (
 	_ = iocInjectRaw - 0x0022205C
 	_ = iocRawStats - 0x00222064
 	_ = iocGetMAC - 0x0022206C
+	_ = iocLifeStats - 0x0022207C
 )
 
 const (
@@ -170,6 +172,16 @@ type stats2 struct {
 	TxqFails          uint32
 }
 
+// lifeStats is TS98_LIFE_STATS (g98#142): the driver's bind/unbind/reset
+// breadcrumb. Drivers predating g98#142 lack the IOCTL; LifeStats reads that
+// failure as "not supported", not a fault.
+type lifeStats struct {
+	InitCount  uint32
+	HaltCount  uint32
+	ResetCount uint32
+	LastEvent  uint32 // 1=init 2=halt 3=reset
+}
+
 type rawStats struct {
 	RawInjected  uint32
 	RawIndicated uint32
@@ -198,6 +210,9 @@ var (
 
 	_ = [int(unsafe.Sizeof(macInfo{})) - 36]byte{}
 	_ = [36 - int(unsafe.Sizeof(macInfo{}))]byte{}
+
+	_ = [int(unsafe.Sizeof(lifeStats{})) - 16]byte{}
+	_ = [16 - int(unsafe.Sizeof(lifeStats{}))]byte{}
 )
 
 // injectRawDataOffset is the whole reason the pin below exists. The frame does
