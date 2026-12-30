@@ -128,10 +128,10 @@ func ts98AcctIdentity(dir string) (display, email, tailnet string) {
 }
 
 // trayPeer and trayStatus mirror ts98/internal/tsapi exactly — field names,
-// field ORDER, and which fields omit when empty. The tray scans for "self",
-// then "online":true within 300 bytes, then "ips":[" and "dnsName":" after
-// that, and treats a document without "peers" as incomplete. Do not "tidy"
-// this struct without re-reading the tray's poll_status.
+// field ORDER, and which fields omit when empty. The tray scans the text
+// between the "self" and "peers" keys for "online":true, "ips":[" and
+// "dnsName":". Do not "tidy" this struct without re-reading poll_status in
+// ts98/tray/ts98win.c.
 type trayPeer struct {
 	HostName string   `json:"hostName"`
 	DNSName  string   `json:"dnsName"`
