@@ -192,6 +192,11 @@ type Device struct {
 	stB    []byte // STATS2 output
 	rsB    []byte // RAWSTATS output
 	lifeB  []byte // LIFESTATS output (g98#142)
+	fbCnt  []byte // ULONG: the READ_FRAME_BATCH MaxCount argument (g98#143)
+	fbcB   []byte // READ_FRAME_BATCH output: ULONG count + frameOut entries
+	// batchUnsupported latches when the driver answers READ_FRAME_BATCH with
+	// ERROR_INVALID_FUNCTION (pre-g98#143); the drain then uses READ_FRAME.
+	batchUnsupported bool
 	capB   []byte // ULONG: the SET_CAPTURE argument
 
 	counts Counts
@@ -246,6 +251,8 @@ func Open(cfg Config) (*Device, error) {
 	d.stB = make([]byte, stats2Len)
 	d.rsB = make([]byte, unsafe.Sizeof(rawStats{}))
 	d.lifeB = make([]byte, unsafe.Sizeof(lifeStats{}))
+	d.fbCnt = make([]byte, 4)
+	d.fbcB = make([]byte, 4+ts98BatchMax*int(unsafe.Sizeof(frameOut{})))
 	d.capB = make([]byte, 4)
 	d.macB = structBytes(&d.macOut, unsafe.Sizeof(d.macOut))
 	d.stationMAC = StationMAC // until the driver says otherwise
@@ -305,9 +312,21 @@ func Open(cfg Config) (*Device, error) {
 // there is nothing here to select or poll. The read loop blocks in Read.
 func (d *Device) File() *os.File { return nil }
 
-// BatchSize is 1 because INJECT_RAW and READ_FRAME are both one frame per call.
-// Batching would be a driver change (a scatter/gather IOCTL), not a client one.
-func (d *Device) BatchSize() int { return 1 }
+// ts98BatchMax is how many delivery-ring frames one Read drains: the ring is
+// 32 slots on older drivers and 64 from g98#143, and 32 covers both without
+// knowing which. The 128 KiB batching slab wireguard-go allocates for
+// BatchSize>1 holds 32 x batchStride with room to spare.
+const ts98BatchMax = 32
+
+// batchStride is one packet's share of the caller's slab: the largest frame we
+// can deliver (rawFrameLen less the Ethernet header) plus the required
+// inter-packet spacing.
+const batchStride = rawFrameLen - ethHeader + tun.ReadPacketSpacing
+
+// BatchSize reports ts98BatchMax: g98#143 made the read side batched (one
+// READ_FRAME_BATCH per burst on a g98#143 driver, a READ_FRAME loop on older
+// ones), so the engine no longer pays a per-frame call through the device.
+func (d *Device) BatchSize() int { return ts98BatchMax }
 
 func (d *Device) MTU() (int, error) { return d.cfg.MTU, nil }
 
@@ -315,17 +334,18 @@ func (d *Device) Name() (string, error) { return "ts98-miniport", nil }
 
 func (d *Device) Events() <-chan tun.Event { return d.ev }
 
-// Read blocks until the stack has sent an IPv4 frame. It must NOT return
-// (0, nil) for "nothing yet": tstun's wrapperQueue.Read loops on
+// Read drains the delivery ring, up to len(packets) frames per call: one
+// READ_FRAME_BATCH on a g98#143 driver, a READ_FRAME loop on older ones (the
+// per-frame ioctl cost was the measured overhead under game load). It must NOT
+// return (0, nil) for "nothing yet": tstun's wrapperQueue.Read loops on
 // n==0 && err==nil and calls straight back in (net/tstun/wrap.go:886), so an
 // empty success is CPU-spinning recursion on one 300 MHz core. io.EOF only on
 // close. Non-IPv4 frames are handled here, not passed up: ARP REQUESTs for
 // known peers get canned replies -- the reactive half of keeping the ARP
 // cache populated.
-// cache populated.
 func (d *Device) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 	if len(packets) < 1 {
-		return 0, errors.New("ts98tun: Read called with no packet slots (BatchSize is 1)")
+		return 0, errors.New("ts98tun: Read called with no packet slots")
 	}
 	const off = tun.ReadPacketSpacing
 	// Only the minimum useful packet is required up front; a frame that does not
@@ -344,78 +364,27 @@ func (d *Device) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 		default:
 		}
 
-		var (
-			arpTarget netip.Addr
-			haveARP   bool
-		)
 		d.mu.Lock()
-		err := d.readFrameLocked()
-		var (
-			kind int
-			n    int
-		)
-		if err == nil {
-			// Trust but bound: Len comes from the kernel, and slicing a 1536-byte
-			// array with a length that is not in range is a panic inside the
-			// client — which on this guest means a dead tunnel and no log line.
-			ln := int(d.inBuf.Len)
-			// Gap means the driver's ring wrapped before we got here: frames were
-			// lost BEFORE this one, not in it. Count it loudly and still deliver
-			// the frame — dropping a good packet because an earlier one was lost
-			// would turn a slow consumer into packet loss on top of the loss it
-			// already caused.
-			if d.inBuf.Gap != 0 {
-				d.counts.RxGap += uint64(d.inBuf.Gap)
-			}
-			switch {
-			case d.inBuf.Seq == 0:
-				kind = kindNone
-			case d.inBuf.Truncated != 0:
-				kind = kindDrop
-				d.counts.RxTooBig++
-			case ln < ethHeader || ln > rawFrameLen:
-				kind = kindDrop
-				d.counts.RxBadLen++
-			case ethTypeOf(d.inBuf.Data[:]) == 0x0800 && isIPv4(d.inBuf.Data[ethHeader:ln]):
-				n = ln - ethHeader
-				if n > len(slab)-off {
-					kind = kindDrop
-					d.counts.RxTooBig++
-				} else {
-					copy(slab[off:], d.inBuf.Data[ethHeader:ln])
-					kind = kindIPv4
-				}
-			case ethTypeOf(d.inBuf.Data[:]) == 0x0806:
-				kind = kindARP
-				d.counts.RxARP++
-			default:
-				kind = kindDrop
-				d.counts.RxUnknown++
-			}
-			if kind == kindIPv4 {
-				d.counts.Rx++
-			}
-			// Snapshot what an ARP answer needs while still holding the lock:
-			// inBuf is overwritten by the next READ_FRAME.
-			if kind == kindARP {
-				if v, ok := parseARP(d.inBuf.Data[:ln]); ok && v.op == 1 {
-					kind = kindARPReq
-					arpTarget = addr4(v.targetIP)
-					haveARP = true
-				}
-			}
-		}
+		got, arpTargets, err := d.drainLocked(slab, packets)
 		d.mu.Unlock()
 
+		// Delivered frames are valid even when the drain also hit an error (the
+		// Reader contract); a repeated failure streaks on the next pass.
+		if got > 0 {
+			for _, t := range arpTargets {
+				d.answerARP(t)
+			}
+			return got, nil
+		}
 		if err != nil {
-			// Tolerated, not fatal (g98#141): a READ_FRAME failure from below our
+			// Tolerated, not fatal (g98#141): a ring-read failure from below our
 			// dispatch (measured 2026-12-29: one I/O-manager error tore down the
 			// whole engine through wireguard-go's fatal read path). Keep polling;
 			// a closed device stays the only exit.
 			d.counts.RxErr++
 			d.rxErrStreak++
 			if d.rxErrStreak == 1 || d.rxErrStreak%100 == 0 {
-				d.cfg.Logf("ts98tun: READ_FRAME failed (streak=%d total=%d): %v",
+				d.cfg.Logf("ts98tun: ring read failed (streak=%d total=%d): %v",
 					d.rxErrStreak, d.counts.RxErr, err)
 			}
 			select {
@@ -427,23 +396,130 @@ func (d *Device) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 			continue
 		}
 		if d.rxErrStreak != 0 {
-			d.cfg.Logf("ts98tun: READ_FRAME recovered after %d consecutive failures", d.rxErrStreak)
+			d.cfg.Logf("ts98tun: ring read recovered after %d consecutive failures", d.rxErrStreak)
 			d.rxErrStreak = 0
 		}
+		time.Sleep(d.cfg.PollInterval)
+	}
+}
 
+// drainLocked pulls frames until the ring reports empty, the slots run out, or
+// a driver error stops the drain. The caller holds d.mu. It fills packets[0:got]
+// at off+i*batchStride and returns the ARP-request targets to answer AFTER the
+// lock is released (answerARP re-enters d.mu).
+func (d *Device) drainLocked(slab []byte, packets []tun.ReadPacket) (int, []netip.Addr, error) {
+	if !d.batchUnsupported {
+		return d.drainBatchLocked(slab, packets)
+	}
+	var (
+		got        int
+		arpTargets []netip.Addr
+	)
+	for got < len(packets) {
+		if err := d.readFrameLocked(); err != nil {
+			return got, arpTargets, err
+		}
+		off := tun.ReadPacketSpacing + got*batchStride
+		kind, n, target, haveARP := d.parseFrameLocked(&d.inBuf, slab, off)
 		switch kind {
 		case kindIPv4:
-			packets[0] = tun.ReadPacket{Offset: off, Size: n}
-			return 1, nil
+			packets[got] = tun.ReadPacket{Offset: off, Size: n}
+			got++
 		case kindARPReq:
 			if haveARP {
-				d.answerARP(arpTarget)
+				arpTargets = append(arpTargets, target)
 			}
-			continue
-		case kindDrop:
-			continue
+		case kindNone:
+			return got, arpTargets, nil
 		}
-		time.Sleep(d.cfg.PollInterval)
+		// kindDrop: counted in parseFrameLocked; keep pulling.
+	}
+	return got, arpTargets, nil
+}
+
+// drainBatchLocked is the g98#143 path: one READ_FRAME_BATCH per burst.
+// ERROR_INVALID_FUNCTION latches batchUnsupported and the drain falls back to
+// per-frame READ_FRAME; any other error is the tolerated g98#141 kind.
+func (d *Device) drainBatchLocked(slab []byte, packets []tun.ReadPacket) (int, []netip.Addr, error) {
+	binary.LittleEndian.PutUint32(d.fbCnt, uint32(len(packets)))
+	_, err := d.ioctl(iocReadFrameBatch, d.fbCnt, d.fbcB)
+	if err != nil {
+		var errno syscall.Errno
+		if errors.As(err, &errno) && errno == 1 { // ERROR_INVALID_FUNCTION
+			d.batchUnsupported = true
+			return 0, nil, nil
+		}
+		return 0, nil, err
+	}
+	count := int(binary.LittleEndian.Uint32(d.fbcB))
+	if count > len(packets) {
+		count = len(packets)
+	}
+	var (
+		got        int
+		arpTargets []netip.Addr
+	)
+	for i := 0; i < count; i++ {
+		base := 4 + i*int(unsafe.Sizeof(frameOut{}))
+		f := (*frameOut)(unsafe.Pointer(&d.fbcB[base]))
+		off := tun.ReadPacketSpacing + got*batchStride
+		kind, n, target, haveARP := d.parseFrameLocked(f, slab, off)
+		switch kind {
+		case kindIPv4:
+			packets[got] = tun.ReadPacket{Offset: off, Size: n}
+			got++
+		case kindARPReq:
+			if haveARP {
+				arpTargets = append(arpTargets, target)
+			}
+		}
+	}
+	return got, arpTargets, nil
+}
+
+// parseFrameLocked classifies one delivered driver frame and copies the IPv4
+// payload into slab at off. The caller holds d.mu; every counter update lives
+// here so the batch and single paths cannot drift.
+func (d *Device) parseFrameLocked(f *frameOut, slab []byte, off int) (kind int, n int, arpTarget netip.Addr, haveARP bool) {
+	// Trust but bound: Len comes from the kernel, and slicing a 1536-byte
+	// array with a length that is not in range is a panic inside the
+	// client — which on this guest means a dead tunnel and no log line.
+	ln := int(f.Len)
+	// Gap means the driver's ring wrapped before we got here: frames were
+	// lost BEFORE this one, not in it. Count it loudly and still deliver
+	// the frame — dropping a good packet because an earlier one was lost
+	// would turn a slow consumer into packet loss on top of the loss it
+	// already caused.
+	if f.Gap != 0 {
+		d.counts.RxGap += uint64(f.Gap)
+	}
+	switch {
+	case f.Seq == 0:
+		return kindNone, 0, netip.Addr{}, false
+	case f.Truncated != 0:
+		d.counts.RxTooBig++
+		return kindDrop, 0, netip.Addr{}, false
+	case ln < ethHeader || ln > rawFrameLen:
+		d.counts.RxBadLen++
+		return kindDrop, 0, netip.Addr{}, false
+	case ethTypeOf(f.Data[:]) == 0x0800 && isIPv4(f.Data[ethHeader:ln]):
+		n = ln - ethHeader
+		if n > len(slab)-off {
+			d.counts.RxTooBig++
+			return kindDrop, 0, netip.Addr{}, false
+		}
+		copy(slab[off:], f.Data[ethHeader:ln])
+		d.counts.Rx++
+		return kindIPv4, n, netip.Addr{}, false
+	case ethTypeOf(f.Data[:]) == 0x0806:
+		d.counts.RxARP++
+		if v, ok := parseARP(f.Data[:ln]); ok && v.op == 1 {
+			return kindARPReq, 0, addr4(v.targetIP), true
+		}
+		return kindARP, 0, netip.Addr{}, false
+	default:
+		d.counts.RxUnknown++
+		return kindDrop, 0, netip.Addr{}, false
 	}
 }
 

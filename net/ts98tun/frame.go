@@ -48,6 +48,9 @@ const (
 	iocRawStats   = fileDeviceUnknown<<16 | fileAnyAccess<<14 | 0x819<<2 | methodBuffered
 	iocGetMAC     = fileDeviceUnknown<<16 | fileAnyAccess<<14 | 0x81B<<2 | methodBuffered
 	iocLifeStats = fileDeviceUnknown<<16 | fileAnyAccess<<14 | 0x81F<<2 | methodBuffered
+	// g98#143: the delivery ring, drained in bulk; older drivers answer this
+	// with ERROR_INVALID_FUNCTION and the client falls back to READ_FRAME.
+	iocReadFrameBatch = fileDeviceUnknown<<16 | fileAnyAccess<<14 | 0x821<<2 | methodBuffered
 )
 
 // And pinned against the literals the guest logs, so a change to the formula
@@ -61,6 +64,7 @@ const (
 	_ = iocRawStats - 0x00222064
 	_ = iocGetMAC - 0x0022206C
 	_ = iocLifeStats - 0x0022207C
+	_ = iocReadFrameBatch - 0x00222084
 )
 
 const (
