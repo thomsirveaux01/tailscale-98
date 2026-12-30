@@ -90,7 +90,7 @@ type Config struct {
 	DevicePath     string        // default \\.\Ts98Miniport
 	MTU            int           // tunnel MTU reported to tsnet; default 1400
 	PollInterval   time.Duration // wait between READ_FRAME polls when idle; default 5 ms
-	ExpectBuildTag uint32        // refuse a driver whose tag differs; default TSH5
+	ExpectBuildTag uint32        // refuse a driver whose tag differs; default DefaultBuildTag
 	Logf           func(string, ...interface{})
 }
 

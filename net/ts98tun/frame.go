@@ -25,8 +25,7 @@ import "unsafe"
 //
 // Every number here mirrors ts98min.c in the ts98-driver repo. Open() checks the
 // driver's build tag so a client/driver mismatch is a one-line error rather than
-// a silently wrong guest run — the same discipline that turned a stale probe tag
-// from a wasted cycle into a loud abort (docs/20 §10.17).
+// a silently wrong guest run (docs/20 §10.17).
 
 // CTL_CODE spelled as a constant expression so it cannot drift:
 //
@@ -86,7 +85,7 @@ const DefaultDevicePath = `\\.\Ts98Miniport`
 //
 // StationMAC is the driver's FALLBACK station address -- what a machine reports
 // before `ts98 setup` has provisioned it with its own. It is NOT the address to
-// stamp frames with: since TSH6 the client asks the driver (TS98_IOC_GET_MAC)
+// stamp frames with: the client asks the driver (TS98_IOC_GET_MAC)
 // and uses the answer, because a machine that has been provisioned and a client
 // that guessed disagree in the one direction that fails silently -- frames
 // addressed to an address the stack no longer has. Device.StationAddress
