@@ -29,7 +29,7 @@ package main
 // DNS keeps working under the swap (measured): the SLiRP resolver
 // sits on the physical subnet and the on-link route outranks the default;
 // the control-plane IP is carved out and verified direct during a swap.
-// the exit). Per-adapter DNS on 98 remains unmeasured (to-do X1).
+// Per-adapter DNS on 98 remains unmeasured (to-do X1).
 
 import (
 	"context"

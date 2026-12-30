@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/netip"
 	"os"
@@ -240,6 +241,14 @@ func resolveValueFromParameterStore(ctx context.Context, v string) (string, erro
 // Parameter Store. Values with an unknown prefix are returned as-is.
 func resolveValue(ctx context.Context, v string) (string, error) {
 	switch {
+	// g98#144: "-" reads the value from stdin so a caller can keep the
+	// secret out of its command line.
+	case v == "-":
+		b, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(string(b)), nil
 	case strings.HasPrefix(v, "file:"):
 		return resolveValueFromFile(v)
 	case strings.HasPrefix(v, tailscale.ResolvePrefixAWSParameterStore):
